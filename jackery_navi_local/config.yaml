@@ -3,6 +3,7 @@ version: "1.0.0"
 slug: "jackery_navi_local"
 description: "100% local control, zero-export regulation & telemetry for Jackery Navi 2000 in Home Assistant — no cloud dependency, built-in 223.5.5.5 DNS responder, zero-config TLS MQTT proxy, 140+ sensors, 16S cell diagnostics & live-toggleable Cloud Bridge."
 url: "https://github.com/overclocker92/jackery-navi-local"
+image: "ghcr.io/overclocker92/jackery-navi-local-{arch}"
 arch:
   - aarch64
   - amd64

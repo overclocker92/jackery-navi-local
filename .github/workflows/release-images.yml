@@ -1,0 +1,88 @@
+name: Build & Publish HA App Images (ghcr.io)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "jackery_navi_local/**"
+      - ".github/workflows/release-images.yml"
+  release:
+    types: [published]
+  schedule:
+    # Monthly rebuild on the 1st at 04:00 UTC to keep base Alpine/OpenSSL/Python packages up to date
+    - cron: "0 4 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install test dependencies
+        run: pip install paho-mqtt aiohttp pytest pyyaml
+      - name: Run unit tests
+        env:
+          PYTHONPATH: jackery_navi_local
+        run: pytest -v tests/
+
+  publish:
+    runs-on: ubuntu-latest
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ha_arch: amd64
+            platform: linux/amd64
+          - ha_arch: aarch64
+            platform: linux/arm64
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Extract App version & registry owner
+        id: meta
+        run: |
+          VERSION=$(python3 -c 'import re; txt=open("jackery_navi_local/config.yaml").read(); m=re.search(r"^version:\s*\"?([^\s\"]+)\"?", txt, re.M); assert m; print(m.group(1))')
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "owner=${OWNER}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push ${{ matrix.ha_arch }} image
+        uses: docker/build-push-action@v7
+        with:
+          context: ./jackery_navi_local
+          platforms: ${{ matrix.platform }}
+          push: true
+          provenance: false
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.owner }}/jackery-navi-local-${{ matrix.ha_arch }}:${{ steps.meta.outputs.version }}
+            ghcr.io/${{ steps.meta.outputs.owner }}/jackery-navi-local-${{ matrix.ha_arch }}:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/overclocker92/jackery-navi-local
+            org.opencontainers.image.description=100% local Home Assistant App for Jackery Navi 2000
+            org.opencontainers.image.licenses=MIT
+            io.hass.type=addon
+            io.hass.arch=${{ matrix.ha_arch }}
+            io.hass.version=${{ steps.meta.outputs.version }}
+          cache-from: type=gha,scope=jackery-${{ matrix.ha_arch }}
+          cache-to: type=gha,mode=max,scope=jackery-${{ matrix.ha_arch }}

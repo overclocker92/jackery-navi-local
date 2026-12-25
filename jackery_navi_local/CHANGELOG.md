@@ -12,3 +12,4 @@
   - Built-in Control Plane & Zero-Export Controller (PCS direct setpoint, operating modes, target-SOC grid charge, 600–800 W AC limit with opt-in 1200 W boost, verified config writes with retries, thermal guards, EPS/Standby/Anti-Backflow/Feed-Limit/Force-Charge controls)
   - Adaptive polling (`fast` / `slow` / `night_silent`) and optional AC outlet standby disconnect for Deep Standby
   - Native Home Assistant Supervisor Unix-socket (`SUPERVISOR_SOCKET`) REST & WebSocket transport with TCP fallback
+  - Automated multi-arch (`amd64` / `aarch64`) prebuilt container images published to `ghcr.io`
