@@ -172,6 +172,8 @@ class _DNSProtocol(asyncio.DatagramProtocol):
         self.transport: Optional[asyncio.DatagramTransport] = None
         self.intercept_count = 0
         self.forward_count = 0
+        self.last_intercept_domain = ""
+        self.last_client_ip = ""
         self._fwd_sem = asyncio.Semaphore(self.MAX_CONCURRENT_FORWARDS)
         self._pending_tasks: Set[asyncio.Task[None]] = set()
 
@@ -188,6 +190,8 @@ class _DNSProtocol(asyncio.DatagramProtocol):
 
         if is_jackery_mqtt_domain(qname):
             self.intercept_count += 1
+            self.last_intercept_domain = qname
+            self.last_client_ip = addr[0]
             if qtype == 1:  # A
                 resp = build_a_record_response(data, qend, self.target_ip, ttl=60)
                 logger.info("DNS intercept: %s (%s) -> %s", qname, addr[0], self.target_ip)
@@ -239,7 +243,21 @@ class LoopbackDNSResponder:
         self.target_ip = str(ipaddress.IPv4Address(target_ip))
         self.upstream_ip = str(ipaddress.IPv4Address(upstream_ip))
         self._transport: Optional[asyncio.DatagramTransport] = None
+        self._protocol: Optional[_DNSProtocol] = None
         self._added_loopback = False
+
+    def get_status(self) -> dict[str, object]:
+        proto = self._protocol
+        return {
+            "running": self._transport is not None and not self._transport.is_closing(),
+            "bind_ip": self.bind_ip,
+            "port": self.port,
+            "target_ip": self.target_ip,
+            "intercept_count": proto.intercept_count if proto else 0,
+            "forward_count": proto.forward_count if proto else 0,
+            "last_intercept_domain": proto.last_intercept_domain if proto else "",
+            "last_client_ip": proto.last_client_ip if proto else "",
+        }
 
     def _ensure_loopback_ip(self) -> None:
         if self.bind_ip in ("0.0.0.0", "127.0.0.1"):
@@ -270,11 +288,12 @@ class LoopbackDNSResponder:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind((self.bind_ip, self.port))
         sock.setblocking(False)
-        transport, _protocol = await loop.create_datagram_endpoint(
+        transport, protocol = await loop.create_datagram_endpoint(
             lambda: _DNSProtocol(self.target_ip, self.upstream_ip, loop),
             sock=sock,
         )
         self._transport = transport
+        self._protocol = protocol  # type: ignore[assignment]
         logger.info(
             "DNS responder listening on %s:%d (*mqtt*.hello-tech.com -> %s, upstream %s)",
             self.bind_ip,
@@ -287,4 +306,5 @@ class LoopbackDNSResponder:
         if self._transport:
             self._transport.close()
             self._transport = None
+        self._protocol = None
         self._cleanup_loopback_ip()

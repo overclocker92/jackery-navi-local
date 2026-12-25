@@ -343,11 +343,37 @@ class TlsMqttProxy:
         self._active_sessions: int = 0
         self._locked_sn: str = ""
         self._locked_pw: str = ""
+        self._last_peer_ip: str = ""
         self._load_paired_device()
 
     def has_active_session(self) -> bool:
         """Return True while the physical Jackery holds an active TLS connection."""
         return self._active_sessions > 0
+
+    def get_status(self) -> dict[str, object]:
+        return {
+            "running": self._server is not None,
+            "listen_port": self.listen_port,
+            "active_sessions": self._active_sessions,
+            "locked_sn": self._locked_sn,
+            "last_peer_ip": self._last_peer_ip,
+            "allowed_device_ip": self.allowed_device_ip,
+        }
+
+    def reset_paired_device(self) -> bool:
+        """Clear the TOFU device lock so a replacement Jackery unit can pair."""
+        self._locked_sn = ""
+        self._locked_pw = ""
+        path = os.path.join(self.data_dir, "discovered_device.json")
+        if os.path.isfile(path):
+            try:
+                os.remove(path)
+                logger.info("Cleared TOFU device lock (%s)", path)
+                return True
+            except OSError as e:
+                logger.warning("Failed to remove %s: %s", path, e)
+                return False
+        return True
 
     def _load_paired_device(self) -> None:
         path = os.path.join(self.data_dir, "discovered_device.json")
@@ -358,6 +384,7 @@ class TlsMqttProxy:
                 data = json.load(f)
             self._locked_sn = str(data.get("gw_sn", "")).strip()
             self._locked_pw = str(data.get("gateway_pw", ""))
+            self._last_peer_ip = str(data.get("peer_ip", "")).strip()
             if self._locked_sn:
                 logger.info("TLS proxy TOFU lock active for paired device %s", self._locked_sn)
         except (OSError, json.JSONDecodeError):
@@ -470,6 +497,8 @@ class TlsMqttProxy:
                         pass
 
             if gw_sn:
+                if peer_ip:
+                    self._last_peer_ip = peer_ip
                 if not self._locked_sn:
                     self._locked_sn = gw_sn
                     self._locked_pw = gw_pw

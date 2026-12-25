@@ -95,6 +95,91 @@ class HomeAssistantClient:
     def enabled(self) -> bool:
         return bool(self.token or self._use_unix_socket())
 
+    def _effective_supervisor_url(self) -> str:
+        if self._use_unix_socket():
+            return "http://localhost"
+        base = self.api_url
+        if base.endswith("/core/api"):
+            return base[: -len("/core/api")]
+        return "http://supervisor"
+
+    def _auth_headers(self) -> Dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        return headers
+
+    async def list_entities(self) -> list[Dict[str, Any]]:
+        """Fetch lightweight entity summaries from Home Assistant Core (/api/states)."""
+        if not self.enabled or not HAS_AIOHTTP:
+            return []
+        url = f"{self._effective_api_url()}/states"
+        try:
+            async with self._make_session(timeout_s=8.0) as session:
+                async with session.get(url, headers=self._auth_headers()) as resp:
+                    if not (200 <= resp.status < 300):
+                        logger.debug("HA list_entities returned HTTP %d", resp.status)
+                        return []
+                    raw = await resp.json()
+        except Exception as e:
+            logger.debug("HA list_entities failed: %s", e)
+            return []
+        if not isinstance(raw, list):
+            return []
+        out: list[Dict[str, Any]] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            ent_id = str(item.get("entity_id", ""))
+            if not ent_id:
+                continue
+            attrs = item.get("attributes") if isinstance(item.get("attributes"), dict) else {}
+            out.append(
+                {
+                    "entity_id": ent_id,
+                    "state": str(item.get("state", "")),
+                    "friendly_name": str(attrs.get("friendly_name", ent_id)),
+                    "unit": str(attrs.get("unit_of_measurement", "")),
+                    "device_class": str(attrs.get("device_class", "")),
+                }
+            )
+        return out
+
+    async def save_self_options(self, options: Dict[str, Any]) -> tuple[bool, str]:
+        """Persist App options natively via Home Assistant Supervisor (/addons/self/options)."""
+        if not self.enabled or not HAS_AIOHTTP:
+            return False, "Home Assistant Supervisor API unavailable"
+        url = f"{self._effective_supervisor_url()}/addons/self/options"
+        try:
+            async with self._make_session(timeout_s=10.0) as session:
+                async with session.post(url, headers=self._auth_headers(), json={"options": options}) as resp:
+                    body = await resp.text()
+                    if 200 <= resp.status < 300:
+                        return True, "ok"
+                    try:
+                        parsed = json.loads(body)
+                        msg = str(parsed.get("message") or body)
+                    except json.JSONDecodeError:
+                        msg = body or f"HTTP {resp.status}"
+                    return False, msg
+        except Exception as e:
+            return False, str(e)
+
+    async def restart_self(self) -> tuple[bool, str]:
+        """Trigger a clean restart of this App via Home Assistant Supervisor (/addons/self/restart)."""
+        if not self.enabled or not HAS_AIOHTTP:
+            return False, "Home Assistant Supervisor API unavailable"
+        url = f"{self._effective_supervisor_url()}/addons/self/restart"
+        try:
+            async with self._make_session(timeout_s=10.0) as session:
+                async with session.post(url, headers=self._auth_headers()) as resp:
+                    if 200 <= resp.status < 300:
+                        return True, "ok"
+                    body = await resp.text()
+                    return False, body or f"HTTP {resp.status}"
+        except Exception as e:
+            return False, str(e)
+
     def get_state_sync(self, entity_id: str) -> Optional[str]:
         if not self.token or not entity_id:
             return None

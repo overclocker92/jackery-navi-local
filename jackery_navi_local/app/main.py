@@ -20,6 +20,7 @@ from .discovery import AVAILABILITY_TOPIC, DiscoveryManager
 from .dns_responder import LoopbackDNSResponder
 from .fake_cloud import FakeCloudHandshake
 from .ha_client import HomeAssistantClient
+from .setup_wizard import SetupWizardServer, config_to_options_dict
 from .tls_mqtt_proxy import TlsMqttProxy
 
 logger = logging.getLogger("jackery.main")
@@ -47,7 +48,12 @@ class JackeryLocalApp:
         self.mqtt_client.will_set(AVAILABILITY_TOPIC, "offline", qos=0, retain=True)
         self.mqtt_client.reconnect_delay_set(min_delay=1, max_delay=30)
         self.mqtt_client.on_connect = self._on_mqtt_connect
+        self.mqtt_client.on_disconnect = self._on_mqtt_disconnect
         self.mqtt_client.on_message = self._on_mqtt_message
+        self._mqtt_connected = False
+        self._dns_error = ""
+        self._tls_error = ""
+        self._resolved_ha_ip = ""
 
         self.discovery = DiscoveryManager(
             publish_fn=self._publish_local,
@@ -90,6 +96,15 @@ class JackeryLocalApp:
 
         self.dns_responder: Optional[LoopbackDNSResponder] = None
         self.tls_proxy: Optional[TlsMqttProxy] = None
+        self.setup_wizard = SetupWizardServer(
+            get_status_fn=self._get_wizard_status,
+            get_config_fn=lambda: self.cfg,
+            list_entities_fn=self.ha_client.list_entities,
+            save_options_fn=self.ha_client.save_self_options,
+            restart_self_fn=self.ha_client.restart_self,
+            reset_tofu_lock_fn=self._reset_tofu_lock,
+            listen_port=8099,
+        )
 
     def _load_persisted_device(self) -> None:
         path = os.path.join(self.cfg.data_dir, "discovered_device.json")
@@ -104,6 +119,78 @@ class JackeryLocalApp:
                 self.cfg.gateway_password = str(data["gateway_pw"])
         except (OSError, json.JSONDecodeError):
             pass
+
+    def _reset_tofu_lock(self) -> bool:
+        if self.tls_proxy is not None:
+            return self.tls_proxy.reset_paired_device()
+        path = os.path.join(self.cfg.data_dir, "discovered_device.json")
+        if os.path.isfile(path):
+            try:
+                os.remove(path)
+                return True
+            except OSError:
+                return False
+        return True
+
+    def _get_wizard_status(self) -> dict[str, Any]:
+        dns_status = (
+            self.dns_responder.get_status()
+            if self.dns_responder is not None
+            else {
+                "running": False,
+                "bind_ip": self.cfg.dns_bind_ip,
+                "port": self.cfg.dns_port,
+                "target_ip": self._resolved_ha_ip or self.cfg.resolve_ha_ip(),
+                "intercept_count": 0,
+                "forward_count": 0,
+                "last_intercept_domain": "",
+                "last_client_ip": "",
+            }
+        )
+        dns_status["enabled"] = self.cfg.dns_interception_enabled
+        dns_status["error"] = self._dns_error
+
+        tls_status = (
+            self.tls_proxy.get_status()
+            if self.tls_proxy is not None
+            else {
+                "running": False,
+                "listen_port": self.cfg.tls_listen_port,
+                "active_sessions": 0,
+                "locked_sn": self.cfg.gateway_sn,
+                "last_peer_ip": "",
+                "allowed_device_ip": self.cfg.allowed_device_ip,
+            }
+        )
+        tls_status["enabled"] = self.cfg.tls_proxy_enabled
+        tls_status["error"] = self._tls_error
+
+        return {
+            "detected_ha_ip": self._resolved_ha_ip or self.cfg.resolve_ha_ip(),
+            "ha_api_enabled": self.ha_client.enabled,
+            "mqtt": {
+                "connected": self._mqtt_connected,
+                "host": self.cfg.mqtt_host,
+                "port": self.cfg.mqtt_port,
+            },
+            "dns": dns_status,
+            "tls": tls_status,
+            "device": {
+                "online": self._is_physical_device_online(),
+                "gw_sn": self.controller.gw_sn or self.cfg.gateway_sn,
+                "soc": self.controller.tel.soc,
+                "pv_w": round(self.controller.tel.pv_w, 1),
+                "ac_ist_w": round(self.controller.tel.ac_ist_w, 1),
+                "mode": self.controller.st.mode,
+            },
+            "cloud": {
+                "enabled": self.cloud_bridge.enabled,
+                "connected": self.cloud_bridge.connected,
+                "broker_host": self.cfg.cloud_broker_host,
+            },
+            "options": config_to_options_dict(self.cfg, mask_password=True),
+            "has_jackery_password": bool(self.cfg.jackery_password),
+        }
 
     def _is_physical_device_online(self) -> bool:
         if self.tls_proxy is not None and self.tls_proxy.has_active_session():
@@ -172,10 +259,15 @@ class JackeryLocalApp:
         else:
             self._handle_mqtt_connect(code)
 
+    def _on_mqtt_disconnect(self, _client: mqtt.Client, _u: Any, *_a: Any) -> None:
+        self._mqtt_connected = False
+
     def _handle_mqtt_connect(self, code: int) -> None:
         if code != 0:
+            self._mqtt_connected = False
             logger.error("Local Mosquitto connect failed (rc=%s)", code)
             return
+        self._mqtt_connected = True
         logger.info("Connected to local Mosquitto (%s:%d)", self.cfg.mqtt_host, self.cfg.mqtt_port)
         self.discovery.reset_cache()
         self._publish_local(AVAILABILITY_TOPIC, "online", True)
@@ -286,6 +378,7 @@ class JackeryLocalApp:
     async def run(self) -> None:
         self.loop = asyncio.get_running_loop()
         ha_ip = self.cfg.resolve_ha_ip()
+        self._resolved_ha_ip = ha_ip
 
         logger.info("========================================================")
         logger.info("  Jackery Navi 2000 Local v%s", __version__)
@@ -297,6 +390,12 @@ class JackeryLocalApp:
                 "Auto-detected HA Host IP is 127.0.0.1 — please set 'ha_host_ip' explicitly to your LAN IP!"
             )
 
+        # 0. Start Home Assistant Ingress Setup Wizard first so diagnostics are always reachable
+        try:
+            await self.setup_wizard.start()
+        except OSError as e:
+            logger.warning("Setup Wizard Ingress UI failed to bind port 8099 (%s) — continuing headless", e)
+
         # 1. Connect local Mosquitto (retry on boot)
         while not self.stop_event.is_set():
             try:
@@ -304,20 +403,27 @@ class JackeryLocalApp:
                 break
             except ConnectionError as e:
                 logger.warning("%s — retrying in 5s...", e)
-                await asyncio.sleep(5)
+                try:
+                    await asyncio.wait_for(self.stop_event.wait(), timeout=5.0)
+                except asyncio.TimeoutError:
+                    pass
 
         # 2. Start 223.5.5.5:53 DNS responder (single static route interception)
-        if self.cfg.dns_interception_enabled:
+        if self.cfg.dns_interception_enabled and not self.stop_event.is_set():
             self.dns_responder = LoopbackDNSResponder(
                 bind_ip=self.cfg.dns_bind_ip,
                 port=self.cfg.dns_port,
                 target_ip=ha_ip,
                 upstream_ip=self.cfg.dns_upstream,
             )
-            await self.dns_responder.start()
+            try:
+                await self.dns_responder.start()
+            except OSError as e:
+                self._dns_error = str(e)
+                logger.error("DNS responder failed to bind %s:%d (%s)", self.cfg.dns_bind_ip, self.cfg.dns_port, e)
 
         # 3. Start Zero-Config TLS MQTT Proxy (8883 -> Mosquitto 1883)
-        if self.cfg.tls_proxy_enabled:
+        if self.cfg.tls_proxy_enabled and not self.stop_event.is_set():
             self.tls_proxy = TlsMqttProxy(
                 listen_port=self.cfg.tls_listen_port,
                 upstream_host=self.cfg.mqtt_host,
@@ -330,10 +436,18 @@ class JackeryLocalApp:
                 allowed_device_ip=self.cfg.allowed_device_ip,
                 cert_cn=self.cfg.cloud_broker_host,
             )
-            await self.tls_proxy.start()
+            try:
+                await self.tls_proxy.start()
+            except OSError as e:
+                self._tls_error = str(e)
+                logger.error(
+                    "TLS MQTT proxy failed to bind port %d (%s) — check if Mosquitto still uses port 8883!",
+                    self.cfg.tls_listen_port,
+                    e,
+                )
 
         # 4. Initialize Cloud Bridge if persisted/default enabled
-        if self.cloud_bridge.enabled:
+        if self.cloud_bridge.enabled and not self.stop_event.is_set():
             self.cloud_bridge.set_enabled(True)
 
         # 5. Run HA Core watcher & controller loop concurrently
@@ -349,6 +463,10 @@ class JackeryLocalApp:
                 await self.dns_responder.stop()
             except Exception as e:
                 logger.warning("DNS responder shutdown error: %s", e)
+        try:
+            await self.setup_wizard.stop()
+        except Exception as e:
+            logger.warning("Setup Wizard shutdown error: %s", e)
         self.ha_client.stop()
         ha_task.cancel()
         tick_task.cancel()
