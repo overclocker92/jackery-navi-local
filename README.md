@@ -3,105 +3,249 @@
 [![CI](https://github.com/overclocker92/jackery-navi-local/actions/workflows/ci.yml/badge.svg)](https://github.com/overclocker92/jackery-navi-local/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**100 % lokale Steuerung, Nulleinspeisung & Telemetrie für den Jackery Navi 2000 in Home Assistant** — **ohne Cloud-Zwang, ohne OpenWrt/AdGuard/Pi-hole, ohne SSH und ohne manuelles Auslesen von Geräte-Passwörtern**.
+**100% local control, zero-export regulation, and full telemetry for the Jackery Navi 2000 in Home Assistant** — **no cloud dependency, no custom DNS server (Pi-hole/AdGuard), no SSH, and no manual extraction of device certificates or passwords**.
 
-Funktioniert mit jedem Router, der eine einzelne statische IPv4-Route unterstützt (z. B. AVM Fritz!Box, UniFi, Asus, TP-Link, Synology, Speedport Pro, OpenWrt, OPNsense).
+Works with any standard home router that supports a single static IPv4 route (e.g., AVM Fritz!Box, UniFi, Asus, TP-Link, Synology, OpenWrt, OPNsense).
 
 ---
 
-## Funktionsprinzip
+## How It Works
 
-Der Jackery Navi 2000 nutzt für seine Cloud-MQTT-Verbindung zwei Eigenschaften, die eine minimalinvasive lokale Integration ermöglichen:
+The Jackery Navi 2000 firmware establishes its MQTT connection using two properties that allow a clean, non-invasive local integration:
 
-1. Die Firmware löst den MQTT-Broker (`*-energymanagement-mqtts.hello-tech.com`) per UDP/53 über `223.5.5.5` auf.
-2. Beim Aufbau der anschließenden `MQTTS`-Verbindung auf Port `8883` übermittelt das Gerät seine Seriennummer (`GW_SN`) und sein Geräte-Passwort im initialen `MQTT CONNECT`-Paket.
+1. The device resolves its MQTT broker (`*-energymanagement-mqtts.hello-tech.com`) via UDP port `53` directly to `223.5.5.5`.
+2. When opening the subsequent `MQTTS` connection on TCP port `8883`, the device sends its serial number (`GW_SN`) and device password in the initial `MQTT CONNECT` packet.
 
-Mit **genau einer statischen Host-Route** im Router (`223.5.5.5/32 → <HA-IP>`) landen diese Anfragen direkt bei dieser Home Assistant App:
+By adding **one static host route** on your router (`223.5.5.5/32 → <Home Assistant LAN IP>`), those DNS queries reach this Home Assistant App directly:
 
 ```mermaid
 flowchart LR
-    J["Jackery Navi 2000<br/>(WLAN)"] -->|"1. UDP/53 an 223.5.5.5<br/>(*mqtt*.hello-tech.com)"| R["Router<br/>Statische Route:<br/>223.5.5.5/32 → HA-IP"]
-    R -->|"Weiterleitung ins LAN"| DNS["HA-App: Mini-DNS<br/>(223.5.5.5:53 auf lo)<br/>Antwort: HA-IP"]
-    J -->|"2. MQTTS Port 8883<br/>(direkt im LAN)"| PROXY["HA-App: TLS-Proxy<br/>Auto-Cert & Credential-Rewrite"]
+    J["Jackery Navi 2000<br/>(Wi-Fi)"] -->|"1. UDP/53 to 223.5.5.5<br/>(*mqtt*.hello-tech.com)"| R["Router<br/>Static Route:<br/>223.5.5.5/32 → HA IP"]
+    R -->|"Forwarded in LAN"| DNS["HA App: Mini DNS<br/>(223.5.5.5:53 on lo)<br/>Reply: HA IP"]
+    J -->|"2. MQTTS Port 8883<br/>(local LAN)"| PROXY["HA App: TLS Proxy<br/>Auto-Cert & Credential Rewrite"]
     PROXY -->|"MQTT Port 1883"| MOSQ["HA Mosquitto Broker"]
-    MOSQ <-->|"Discovery, Regler,<br/>Fake-Cloud, Polling"| ENGINE["HA-App: Control Engine"]
-    ENGINE -.->|"Optional per Schalter<br/>(DNS direkt über 1.1.1.1)"| CLOUD["Jackery Cloud (8883)"]
+    MOSQ <-->|"Discovery, Controller,<br/>Fake-Cloud, Polling"| ENGINE["HA App: Control Engine"]
+    ENGINE -.->|"Optional live switch<br/>(direct DNS via 1.1.1.1)"| CLOUD["Jackery Cloud (8883)"]
 ```
 
 ---
 
-## Features
+## Key Features
 
-- **Zero-Config TLS-MQTT-Proxy (Port `8883`) mit TOFU-Gerätesperre:**
-  Generiert beim ersten Start automatisch ein eigenes RSA-2048-Zertifikat, koppelt sich beim ersten gültigen `CONNECT` per *Trust-On-First-Use* (TOFU) atomar an genau eine Seriennummer samt Geräte-Passwort (`/data/discovered_device.json`, `chmod 0600`), blockiert danach fremde LAN-Clients (optional zusätzlich per `allowed_device_ip`) und leitet nahtlos an den lokalen Mosquitto-Broker (`1883`) weiter.
-- **Umfangreiche MQTT Discovery (140+ Sensoren & 16S-Zelldiagnose):**
-  - PV-Strings (Leistung, Spannung, Strom, Lebensdauer-Energie), AC-Ausgang, EPS-Leistung & -Energie, Schein-/Blindleistung (`VA`/`var`), Leistungsfaktor, Netzspannung & -frequenz.
-  - BMS- & STACK-Daten: SOC (Standard & hochauflösend), SOH, Ladezyklen, Spannung, Strom, Restkapazität, **16S-Einzelzellspannungen, Balancing-Status & Zelltemperaturen** (`sensor.*zell_balance_ubersicht`), getrennte BMS- & PCS-Temperaturpunkte, Relais/MOSFETs/Lüfter/Heizfolie, Isolationswiderstände und Firmware-Versionen.
-  - Klartext-Dekodierung aller PCS-/BMS-Alarm-Bitmasken und PCS-Fehlercodes (`sensor.*hardware_diagnose_flags` + Einzelsensoren).
-  - Float-Normalisierung, Publish-Deduplizierung, Sentinel-/NaN-Filterung und Monotonie-Guard für Lifetime-Energiezähler (bei intaktem Mitternachts-Reset der Tageszähler).
-- **Eingebaute Steuerung & Nulleinspeisung:**
-  - **Betriebsmodi:** `Automatik (Nulleinspeisung)`, `Netz-Ladung bis Ziel-SOC` (inkl. Ziel-Aktion & automatischer Wiederherstellung eines zuvor reduzierten `SOC Max`), `Akku halten (Nur PV)`, `Manuelle Ausgabe (Festwert)`.
-  - **Nulleinspeisungs-Regler (PCS Direkt):** Totzeit-Schutz (`6,0 s`), vorzeichengesicherte In-Flight-Kompensation (`7,0 s`), Notbremse bei starken Lastabwürfen, BMS-Entlade-Hysterese, VDE-Softstart-fähiges Anti-Windup, Flanken-Debounce, ±15 W Totband sowie Stale-Telemetry-Schutz.
-  - **AC-Ausgangslimit (`600–800 W`, optional bis `1200 W` per Opt-in `allow_over_800w_boost`)** inkl. Temperaturschutz für Wechselrichter und LFP-Zellen.
-  - **Erweiterte Gerätesteuerung mit verifizierten Writes & Retries:** EPS-Steckdose, SOC Min/Max, Remote-Reboot, Gerät Standby, Auto-Standby (Low-Power), 2h Deep-Standby, Rückfluss-Sperre (Anti-Backflow), Netzeinspeise-Überschusslimit und Zwangsladung Start-/Ende-SOC.
-- **Adaptives Polling & echter Deep Standby:**
-  - `2 s` im aktiven Betrieb (`60 s` für 16S-Zelldiagnose), `5 Min.` im Leerlauf (`15 Min.` für Zelldiagnose).
-  - Mit optionaler schaltbarer AC-Steckdose: automatischer Standby-Schutz (trennt nach 5 Min. Leerlauf bei leerem Akku oder im Modus `Akku halten`, spart 15–25 W AC-Standby), finaler Status-Snapshot nach 15 s, vollständige Deep-Standby-Funkstille bei `PV = 0` / nachts und automatisches Zuschalten bei PV-Start oder ausreichendem SOC.
-- **Live schaltbare Cloud-Bridge (`switch.cloud_bridge`):**
-  Standardmäßig **AUS** (100 % lokal per integriertem Fake-Cloud-Handshake). Bei Bedarf (z. B. Firmware-Updates oder Hersteller-App unterwegs) per Schalter in Home Assistant zuschaltbar — komplett loop-frei durch direkte Upstream-DNS-Auflösung (`1.1.1.1`).
+- **Zero-Config TLS MQTT Proxy (Port `8883`) with TOFU Device Lock:**
+  - Automatically generates an RSA-2048 TLS certificate on first startup.
+  - Locks onto your first valid Jackery Navi 2000 via *Trust-On-First-Use* (TOFU), storing serial number and credentials atomically in `/data/discovered_device.json` (`chmod 0600`), and rejects any unauthorized LAN clients (with an optional `allowed_device_ip` restriction).
+  - Transparently rewrites credentials and forwards traffic to your local Home Assistant Mosquitto broker (`1883`).
+- **Comprehensive MQTT Discovery (140+ Sensors & 16S Cell Diagnostics):**
+  - **Solar & AC Power:** PV string power, voltage, current, and lifetime energy; AC output, EPS output & energy, apparent/reactive power (`VA`/`var`), power factor, grid voltage & frequency.
+  - **Battery & 16S Diagnostics:** Standard and high-resolution SOC, SOH, charge cycles, pack voltage, current, remaining capacity, **all 16 individual cell voltages, balancing flags, and cell temperatures** (`sensor.*cell_overview`), separate BMS and inverter/PCS temperature sensors, relay/MOSFET/fan/heater states, insulation resistance, and firmware versions.
+  - **Fault & Alarm Decoding:** Plain-text decoding of EMS, PCS, and BMS alarm bitmasks and PCS error codes (`sensor.*hw_diagnostics` plus dedicated alarm sensors).
+  - **Clean Energy Data:** Float rounding, publish deduplication, NaN/sentinel filtering, and monotonicity protection for lifetime energy counters (while preserving midnight resets for daily counters).
+- **Built-in Control Plane & Zero-Export Controller:**
+  - **Operating Modes:** Automatic zero-export (`Automatik (Nulleinspeisung)`), grid charging to target SOC (`Netz-Ladung bis Ziel-SOC`, including post-charge mode and automatic restoration of a temporarily raised `SOC Max`), hold battery / PV-only (`Akku halten (Nur PV)`), and fixed manual output (`Manuelle Ausgabe (Festwert)`).
+  - **Zero-Export Regulation (Direct PCS Control):** Dead-time protection (`6.0 s`), sign-checked in-flight compensation (`7.0 s`), fast brake on sudden load drops, BMS low-SOC discharge hysteresis, VDE soft-start-aware anti-windup, edge debouncing, configurable target buffer & deadband, and stale-telemetry guard.
+  - **AC Output Limit (`600–800 W`, optional up to `1200 W` via `allow_over_800w_boost` opt-in)** with automatic inverter and LFP cell temperature protection.
+  - **Extended Hardware Controls with Verified Writes & Retries:** EPS outlet switch, SOC Min/Max, remote reboot, device standby, auto-standby (low-power), 2h deep-standby, anti-backflow switch, grid feed-in limit, and forced-charge start/end SOC.
+- **Adaptive Polling & True Deep Standby:**
+  - Polls every `2 s` during active PV/AC operation (`60 s` for 16S cell diagnostics) and slows to `5 min` while idle (`15 min` for cell diagnostics).
+  - With an optional smart AC outlet/relay: automatically disconnects AC after 5 min idle when empty or in hold mode (saving 15–25 W standby draw), takes one final status snapshot after 15 s, enters full polling silence for Deep Standby overnight / when `PV = 0`, and automatically reconnects once solar production starts or SOC recovers.
+- **Live-Toggleable Cloud Bridge (`switch.cloud_bridge`):**
+  - **OFF by default** (100% local operation via built-in Fake-Cloud handshake).
+  - Can be toggled ON live inside Home Assistant whenever you want to use the official mobile app or install firmware updates — completely loop-free via direct upstream DNS resolution (`1.1.1.1`).
 
 ---
 
-## Schnellstart (3 Schritte)
+## Prerequisites
 
-### Schritt 1: Port `8883` im HA Mosquitto Broker freimachen
-1. In Home Assistant öffnen: **Einstellungen → Apps → Mosquitto broker → Konfiguration → Netzwerk**
-2. Das Feld **„Normal MQTT with SSL (8883/tcp)“** **leeren** und speichern (Home Assistant nutzt intern Port `1883`).
+- **Home Assistant OS** or **Home Assistant Supervised** (needed for Home Assistant Apps / Supervisor).
+- The official **Mosquitto broker** App installed and running, with the **MQTT integration** configured in Home Assistant.
+- A **static LAN IP** (or DHCP reservation) assigned to your Home Assistant host.
+- A router that supports adding a **single static IPv4 route**.
+- *(Optional, recommended)* A Home Assistant smart-meter power sensor (in Watts: positive = grid import, negative = grid export) for automatic zero-export regulation.
+- *(Optional)* A switchable smart plug/relay on the Jackery's AC grid connection for automatic standby disconnect & Deep Standby.
 
-### Schritt 2: 1 statische IPv4-Route im Router anlegen
-Beispiel **AVM Fritz!Box**:
-1. **Heimnetz → Netzwerk → Netzwerkeinstellungen → IPv4-Routen → Neue IPv4-Route**
-2. Eintragen:
-   - **IPv4-Netzwerk:** `223.5.5.5`
-   - **Subnetzmaske:** `255.255.255.255`
-   - **Gateway:** `<LAN-IP deines Home Assistant>` *(z. B. `192.168.178.50`)*
-   - **IPv4-Route aktiv:** ✅
-3. Übernehmen.
+---
 
-*(Bei UniFi, Asus, Synology, Speedport Pro, OpenWrt oder OPNsense analog eine statische Host-Route `223.5.5.5/32 via <HA-IP>` anlegen.)*
+## Step-by-Step Installation Guide
 
-### Schritt 3: Home Assistant App installieren
-1. In Home Assistant: **Einstellungen → Apps → App Store → (⋮ oben rechts) → Repositories**
-2. Diese Repository-URL hinzufügen:
+### Step 1: Free TCP Port `8883` in Mosquitto Broker
+
+This App runs its own Zero-Config TLS MQTT proxy on port `8883` and forwards traffic internally to Mosquitto on port `1883`. Mosquitto must therefore release port `8883`:
+
+1. In Home Assistant, open **Settings → Apps → Mosquitto broker → Configuration → Network**.
+2. Clear the **Normal MQTT with SSL (`8883/tcp`)** port field (leave it empty).
+3. Click **Save** and restart **Mosquitto broker** if prompted.
+
+*(Home Assistant and all standard local MQTT clients continue using port `1883` unaffected.)*
+
+---
+
+### Step 2: Add One Static IPv4 Route on Your Router
+
+Route the Jackery firmware's hardcoded DNS IP `223.5.5.5/32` to your Home Assistant LAN IP.
+
+**Route parameters (all routers):**
+- **Destination Network:** `223.5.5.5`
+- **Subnet Mask / Prefix:** `255.255.255.255` (`/32`)
+- **Gateway / Next Hop:** `<Your Home Assistant LAN IP>` *(e.g., `192.168.178.50`)*
+
+<details>
+<summary><strong>AVM Fritz!Box</strong></summary>
+
+1. Open **Home Network → Network → Network Settings → IPv4 Routes → New IPv4 Route**.
+2. Enter:
+   - **IPv4 network:** `223.5.5.5`
+   - **Subnet mask:** `255.255.255.255`
+   - **Gateway:** `<Home Assistant LAN IP>` *(e.g., `192.168.178.50`)*
+   - **IPv4 route active:** checked
+3. Click **Apply**.
+
+</details>
+
+<details>
+<summary><strong>Ubiquiti UniFi</strong></summary>
+
+1. Open **Settings → Routing → Static Routes → Create Entry**.
+2. Enter:
+   - **Name:** `Jackery Local DNS`
+   - **Type:** `Next Hop`
+   - **Destination Network:** `223.5.5.5/32`
+   - **Next Hop:** `<Home Assistant LAN IP>`
+   - **Distance:** `1`
+3. Click **Add**.
+
+</details>
+
+<details>
+<summary><strong>OpenWrt</strong></summary>
+
+1. Open **Network → Routing → Static IPv4 Routes → Add**.
+2. Enter:
+   - **Interface:** `lan`
+   - **Target:** `223.5.5.5/32`
+   - **IPv4-Gateway:** `<Home Assistant LAN IP>`
+3. Click **Save & Apply**.
+
+</details>
+
+<details>
+<summary><strong>OPNsense / pfSense</strong></summary>
+
+1. Add your Home Assistant LAN IP as a LAN gateway under **System → Gateways → Configuration**.
+2. Add a static route under **System → Routes → Configuration**:
+   - **Network Address:** `223.5.5.5/32`
+   - **Gateway:** `<Home Assistant Gateway>`
+3. Apply changes.
+
+</details>
+
+<details>
+<summary><strong>Asus / TP-Link / Synology / Other Routers</strong></summary>
+
+Open your router's **LAN → Static Routing** (or **Advanced Routing**) page and add a host route for `223.5.5.5` with mask `255.255.255.255` pointing to your Home Assistant LAN IP as the gateway.
+
+</details>
+
+> [!TIP]
+> Ensure your Home Assistant host has a **fixed LAN IP** (DHCP reservation) so the static route always points to the right machine.
+
+---
+
+### Step 3: Install and Configure the Home Assistant App
+
+1. In Home Assistant, go to **Settings → Apps → App Store**.
+2. Click the three-dot menu (**⋮**) in the top-right corner and select **Repositories**.
+3. Add this repository URL and click **Add**:
    ```text
    https://github.com/overclocker92/jackery-navi-local
    ```
-3. **Jackery Navi 2000 Local** installieren, optional unter **Konfiguration** deinen Smart-Meter-Sensor (für Nulleinspeisung) und eine schaltbare AC-Steckdose eintragen und die App starten.
-4. Spätestens beim nächsten Reconnect (oder kurzen WLAN-/Steckdosen-Neustart des Geräts) erscheinen alle Sensoren & Steuerungs-Entitäten automatisch unter **Einstellungen → Geräte & Dienste → MQTT → Jackery Navi 2000**.
+4. Close the dialog, refresh the App Store if needed, and install **Jackery Navi 2000 Local**.
+5. Open the **Configuration** tab of the App:
+   - Leave `ha_host_ip` empty for auto-detection, or explicitly enter your Home Assistant LAN IP (recommended if your host has multiple network interfaces).
+   - *(Optional)* Set `smart_meter_entity` to your Home Assistant grid power sensor (in Watts, positive = import, negative = export) to enable zero-export regulation.
+   - *(Optional)* Set `ac_outlet_switch_entity` to your smart plug/relay entity if you want automatic standby disconnect & Deep Standby.
+   - *(Optional)* Set `allowed_device_ip` to your Jackery's LAN IP for an additional IP-level firewall check on port `8883`.
+   - Click **Save**.
+6. Go to the **Info** tab, enable **Start on boot** and **Watchdog**, and click **Start**.
 
 ---
 
-## Sicherheitsmodell, Berechtigungen & Hinweise
+### Step 4: Trigger First Connection & Verify Discovery
 
-- **TOFU-Gerätesperre im TLS-Proxy:** Beim ersten gültigen `CONNECT` werden Seriennummer und Geräte-Passwort atomar in `/data/discovered_device.json` (`chmod 0600`) gespeichert und bei allen späteren Verbindungen per `hmac.compare_digest` verifiziert. Optional lässt sich über `allowed_device_ip` zusätzlich eine feste LAN-IP erzwingen.
-- **Benötigte Container-Berechtigungen:**
-  - `host_network: true` & `NET_ADMIN`: Bindet `223.5.5.5/32` lokal auf das Loopback-Interface `lo` und entfernt die Adresse beim App-Stopp (`SIGTERM`) wieder sauber.
-  - `homeassistant_api: true`: Kommuniziert über `SUPERVISOR_SOCKET` (Unix-Socket, TCP-Fallback) mit Home Assistant Core und abonniert per `subscribe_entities` ausschließlich den konfigurierten Smart-Meter, die optionale AC-Steckdose und `sun.sun`.
-- **Cloud-Bridge TLS:** Der optionale REST-Login (`:8000`) verifiziert die TLS-Zertifikatskette und den Hostnamen immer strikt (`CERT_REQUIRED`). Für den Cloud-MQTT-Broker (`:8883`) ist `cloud_mqtt_verify_tls` standardmäßig `false`, falls der Hersteller-Broker ein abgelaufenes Server-Zertifikat ausliefert.
+1. Existing TCP connections from the Jackery to the cloud remain open until the next reconnect. To connect immediately, briefly reconnect the Jackery's Wi-Fi or turn its AC outlet off for 10 seconds and back on.
+2. Open the App's **Log** tab — you should see:
+   - The DNS responder intercepting `prodeu-energymanagement-mqtts.hello-tech.com` and replying with your Home Assistant LAN IP.
+   - The TLS proxy accepting the device connection, saving the TOFU lock, and forwarding to Mosquitto.
+   - The initial full telemetry snapshot and MQTT Discovery registration.
+3. Open **Settings → Devices & Services → MQTT → Jackery Navi 2000** — all sensors, diagnostics, and control entities are now available.
+
+---
+
+## Configuration Reference
+
+| Option | Default | Description |
+|---|---|---|
+| `ha_host_ip` | *(empty = auto)* | LAN IP of Home Assistant returned in DNS responses for the Jackery MQTT broker. |
+| `dns_interception_enabled` | `true` | Runs the built-in `223.5.5.5:53` loopback DNS responder. Disable only if using custom router DNAT/DNS rules. |
+| `dns_bind_ip` | `223.5.5.5` | Hardcoded DNS IP queried by the Jackery firmware. |
+| `dns_upstream` | `1.1.1.1` | Upstream DNS resolver used for Cloud Bridge lookups and non-Jackery forwarded queries. |
+| `tls_proxy_enabled` | `true` | Runs the Zero-Config TLS 1.2 MQTT proxy on port `8883` → Mosquitto `1883`. |
+| `tls_listen_port` | `8883` | TCP listen port for the TLS proxy. |
+| `allowed_device_ip` | *(empty = TOFU only)* | Optional fixed LAN IP of the Jackery Navi 2000 as an extra allowlist on top of the TOFU credential lock. |
+| `discovery_prefix` | `homeassistant` | MQTT Discovery topic prefix. |
+| `device_name` | `Jackery Navi 2000` | Display name of the device in Home Assistant. |
+| `publish_unknown_registers` | `false` | Publishes undocumented raw registers as extra diagnostic entities (for analysis only). |
+| `enable_fake_cloud` | `true` | Answers login, time, and report frames locally while Cloud Bridge is off. |
+| `enable_controller` | `true` | Enables the built-in control plane, operating modes, and zero-export controller. |
+| `allow_over_800w_boost` | `false` | Caps AC output limit at **800 W** by default. Set to `true` to unlock up to **1200 W** (at your own risk). |
+| `smart_meter_entity` | *(empty)* | Home Assistant entity ID reporting total grid power in Watts (positive = import, negative = export). |
+| `grid_target_w` | `10` | Target grid import buffer in Watts to avoid unintended export. |
+| `deadband_w` | `15` | Deadband (`±W`) around `grid_target_w` to avoid constant micro-adjustments. |
+| `ac_outlet_switch_entity` | *(empty)* | Optional smart switch/relay entity controlling the Jackery's AC grid connection. |
+| `enable_standby_disconnect` | `true` | Disconnects the configured AC switch after 5 min idle (empty battery or Hold mode) and reconnects automatically in Auto mode when `PV > 120 W` or `SOC ≥ Min + 6%`. |
+| `deep_standby_night_silence` | `true` | Mutes polling overnight / after idle disconnect when AC is off and `PV = 0` (after one 15 s final snapshot); resumes automatically on PV start or sunrise. |
+| `pcs_temp_limit_c` | `75.0` | Inverter/PCS thermal limit (°C). Aborts grid charging and resets `> 800 W` boost to `800 W` if exceeded for > 2 min. |
+| `cell_temp_charge_limit_c` | `50.0` | LFP cell max temperature limit (°C) for AC grid charging (> 2 min). |
+| `cell_temp_boost_limit_c` | `53.0` | LFP cell max temperature limit (°C) for `> 800 W` AC boost (> 2 min). |
+| `cloud_bridge_default` | `false` | Initial state of the Cloud Bridge on startup (`false` = 100% local). Always toggleable live via `switch.cloud_bridge`. |
+| `cloud_broker_host` | `prodeu-energymanagement-mqtts.hello-tech.com` | Regional Jackery Cloud MQTT broker hostname for the optional Cloud Bridge (EU default). |
+| `cloud_mqtt_verify_tls` | `false` | Strict TLS verification for the upstream Cloud MQTT broker (`8883`). Default `false` in case the upstream broker serves an expired certificate. REST login (`:8000`) always enforces strict TLS verification. |
+| `jackery_email` | *(empty)* | Optional Jackery account email for REST-based Cloud Bridge login (leave empty to reuse auto-discovered device credentials). |
+| `jackery_password` | *(empty)* | Optional Jackery account password for REST-based Cloud Bridge login. |
+| `log_level` | `INFO` | Application log verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`). |
+
+---
+
+## Security Model, Permissions & Safety
+
+- **TOFU Device Lock:** On the first valid `MQTT CONNECT`, serial number and password are stored atomically in `/data/discovered_device.json` (`chmod 0600`). Subsequent connections are verified using constant-time comparison (`hmac.compare_digest`). To pair a replacement device, delete `/data/discovered_device.json` and restart the App.
+- **Required Container Permissions:**
+  - `host_network: true` & `NET_ADMIN`: Assigns `223.5.5.5/32` to the local loopback interface `lo` at startup and cleanly removes it on shutdown (`SIGTERM`).
+  - `homeassistant_api: true`: Connects to Home Assistant Core via `SUPERVISOR_SOCKET` (with TCP fallback) and subscribes exclusively to the configured smart meter, optional AC switch, and `sun.sun`.
+- **Cloud Bridge TLS:** Optional REST authentication (`:8000`) always enforces strict certificate and hostname verification (`CERT_REQUIRED`).
 
 > [!WARNING]
-> **Elektrische Sicherheit (`> 800 W` Opt-in):** Standardmäßig begrenzt die App das AC-Ausgangslimit strikt auf **800 W** (`allow_over_800w_boost: false`). Das Freischalten von bis zu `1200 W` (`allow_over_800w_boost: true`) erfolgt auf eigene Verantwortung — beachte die lokal geltenden Vorschriften (z. B. VDE-/Netzbetreiber-Grenzen für Steckersolargeräte) sowie die Absicherung deiner Hausleitung.
+> **Electrical Safety (`> 800 W` Opt-In):** By default, this App strictly limits AC output to **800 W** (`allow_over_800w_boost: false`). Enabling up to `1200 W` (`allow_over_800w_boost: true`) is entirely at your own risk — always verify your local grid regulations and home circuit wiring/breaker ratings first.
 
 > [!NOTE]
-> **Kompatibilitätshinweise:**
-> - Entwickelt und getestet für EU-Geräte (`prodeu-energymanagement-mqtts.hello-tech.com`). Für andere Regionen kann `cloud_broker_host` in der App-Konfiguration angepasst werden.
-> - Ein stabiles 2,4-GHz-WLAN-Signal am Gerät wird empfohlen, um lange Antworten bei Diagnose-Snapshots ohne Paketverluste zu übertragen.
-> - Die direkte Nulleinspeisungs-Regelung setzt voraus, dass das Gerät im Eigenverbrauchs-/Automatik-Modus arbeitet und kein konkurrierender Zeitplan aktiv ist.
-> - Aktuell auf ein einzelnes Jackery-Navi-2000-Gateway pro App-Instanz ausgelegt.
+> **Compatibility & Operational Notes:**
+> - Developed and tested with EU hardware (`prodeu-energymanagement-mqtts.hello-tech.com`). For other regions, adjust `cloud_broker_host` in the App configuration.
+> - A stable 2.4 GHz Wi-Fi signal at the device is recommended so multi-register diagnostic snapshots transfer reliably.
+> - Direct zero-export regulation assumes the device is operating in self-consumption/automatic mode without conflicting cloud schedules.
+> - Designed for one Jackery Navi 2000 gateway per App instance.
 
 ---
 
-## Entwicklung & Tests
+## Troubleshooting
+
+- **Device does not connect right away after setup:** Active cloud TCP connections stay open until the next reconnect. Toggle the Jackery's Wi-Fi or power-cycle its AC outlet for 10 seconds.
+- **`Address already in use` on port `8883`:** Make sure port `8883/tcp` was cleared in **Mosquitto broker → Configuration → Network** and Mosquitto was restarted.
+- **No DNS queries appear in the App log:** Verify your router's static route `223.5.5.5/32` points to your Home Assistant host's actual LAN IP (not a Docker bridge IP like `172.30.x.x`), and check that your router does not block LAN-to-LAN static route redirects (ICMP redirects / client isolation).
+- **Reverting to official Cloud-only operation:** Simply disable or delete the `223.5.5.5/32` static route in your router and stop the App. As long as the static route is active while the App is stopped, the device cannot resolve the cloud broker.
+
+---
+
+## Development & Running Tests
 
 ```bash
 pip install paho-mqtt aiohttp pytest pyyaml
@@ -110,10 +254,10 @@ PYTHONPATH=jackery_navi_local pytest -v tests/
 
 ---
 
-## Haftungsausschluss
+## Disclaimer
 
-Dieses Projekt ist ein unabhängiges, inoffizielles Open-Source-Community-Projekt und steht in keiner Verbindung zu Jackery Inc., Hello-Tech oder Geneverse. Alle genannten Markennamen und Produktbezeichnungen sind Eigentum ihrer jeweiligen Inhaber. Die Nutzung erfolgt auf eigene Gefahr.
+This is an independent, unofficial open-source community project and is not affiliated with, endorsed by, or associated with Jackery Inc., Hello-Tech, or Geneverse. All product names and trademarks are the property of their respective owners. Use at your own risk.
 
-## Lizenz
+## License
 
-MIT License — siehe [LICENSE](LICENSE).
+MIT License — see [LICENSE](LICENSE).

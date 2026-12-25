@@ -1,7 +1,7 @@
 name: "Jackery Navi 2000 Local"
 version: "1.0.0"
 slug: "jackery_navi_local"
-description: "100 % lokale Steuerung & Telemetrie für den Jackery Navi 2000 in Home Assistant — ohne Cloud-Zwang und ohne Router-Hacks (integrierter DNS-Responder, Zero-Config TLS-Proxy, 140+ Sensoren, 16S-Zelldiagnose, Nulleinspeisung & schaltbare Cloud-Bridge)."
+description: "100% local control, zero-export regulation & telemetry for Jackery Navi 2000 in Home Assistant — no cloud dependency, built-in 223.5.5.5 DNS responder, zero-config TLS MQTT proxy, 140+ sensors, 16S cell diagnostics & live-toggleable Cloud Bridge."
 url: "https://github.com/overclocker92/jackery-navi-local"
 arch:
   - aarch64
