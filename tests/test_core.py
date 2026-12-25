@@ -17,6 +17,7 @@ from app.cloud_bridge import (
     build_cloud_subscription_topics,
     build_default_login_frame,
     derive_api_base,
+    is_ota_cloud_command,
     refresh_handshake_payload,
 )
 from app.config import AppConfig
@@ -37,7 +38,9 @@ from app.dns_responder import (
     LoopbackDNSResponder,
     build_a_record_response,
     build_nodata_response,
+    build_nxdomain_response,
     is_jackery_mqtt_domain,
+    is_other_vendor_domain,
     parse_dns_question,
 )
 from app.fake_cloud import FakeCloudHandshake, build_diagnostics_poll_payload
@@ -151,6 +154,27 @@ def test_dns_parse_and_a_response():
 
     nodata = build_nodata_response(q, qend)
     assert struct.unpack("!H", nodata[6:8])[0] == 0
+
+    nx = build_nxdomain_response(q, qend)
+    assert nx[:2] == b"\xab\xcd"
+    assert nx[2:4] == b"\x81\x83"
+    assert is_other_vendor_domain("prodeu-energymanagement-api.hello-tech.com") is True
+    assert is_other_vendor_domain("ota.jackery.com") is True
+    assert is_other_vendor_domain("prodeu-energymanagement-mqtts.hello-tech.com") is False
+    assert is_other_vendor_domain("pool.ntp.org") is False
+
+
+def test_cloud_bridge_ota_command_detector():
+    # Normal commands must NOT be blocked
+    assert is_ota_cloud_command('{"cmd":"login","info":{"file_url":"https://prodeu-energymanagement-api.hello-tech.com:8000/upload","result":"0"}}')[0] is False
+    assert is_ota_cloud_command('{"cmd":"data_get","gw_sn":"JN2000DEMO00001","info":{}}')[0] is False
+    assert is_ota_cloud_command('{"cmd":"data_set","info":{"dev_list":[{"dev_sn":"pcs_x","meter_list":[["52702209","300"]]}]}}')[0] is False
+
+    # OTA / firmware update downlinks MUST be blocked
+    assert is_ota_cloud_command('{"cmd":"ota_upgrade","info":{"url":"https://cdn.example/fw.bin"}}')[0] is True
+    assert is_ota_cloud_command('{"cmd":"firmware_upgrade","info":{"version":"2.0.0"}}')[0] is True
+    assert is_ota_cloud_command('{"cmd":"dev_update","info":{"download_url":"https://cdn.example/app.bin","md5":"abc"}}')[0] is True
+    assert is_ota_cloud_command('{"cmd":"custom","info":{"ota_url":"https://cdn.example/v2"}}')[0] is True
 
 
 def test_dns_validation_rejects_invalid_ip():

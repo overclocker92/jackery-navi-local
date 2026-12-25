@@ -54,6 +54,7 @@ Example for **AVM Fritz!Box**: *Home Network → Network → Network Settings �
 | `enable_standby_disconnect` | `true` | Turns off the configured AC outlet after 5 min idle (empty battery or Hold mode) and restores it automatically on solar start (`PV > 120 W`) or `SOC ≥ Min + 6%`. |
 | `deep_standby_night_silence` | `true` | Pauses polling overnight / after idle AC disconnect when `PV = 0` (after one 15 s final snapshot); resumes automatically on PV start or sunrise. |
 | `cloud_bridge_default` | `false` | `false` = 100% local. Toggle live anytime via `switch.cloud_bridge` in Home Assistant. |
+| `block_cloud_ota` | `true` | Blocks OTA/firmware downlink commands in Cloud Bridge and returns `NXDOMAIN` on `223.5.5.5` DNS for non-MQTT vendor domains. |
 | `cloud_broker_host` | `prodeu-...` | Regional Jackery Cloud MQTT broker hostname (EU default). |
 | `cloud_mqtt_verify_tls` | `false` | Default `false` in case the upstream MQTT broker (`8883`) serves an expired server certificate. REST login (`8000`) always enforces strict TLS verification. |
 
@@ -80,6 +81,7 @@ Example for **AVM Fritz!Box**: *Home Network → Network → Network Settings �
 ## Security & Uninstalling
 
 - **TOFU Device Lock:** The TLS proxy stores the serial number and credentials of the first valid Jackery Navi 2000 in `/data/discovered_device.json` (`0600`) and blocks other LAN clients. If you replace your hardware unit, delete `/data/discovered_device.json` and restart the App.
+- **Preventing Unwanted Firmware Updates:** `block_cloud_ota` is enabled by default (drops OTA commands in Cloud Bridge and blocks non-MQTT vendor domains on `223.5.5.5` DNS). For full hardware-level isolation, also block outbound `LAN → WAN` internet access for the Jackery's IP/MAC in your router firewall — local control remains 100% unaffected.
 - **Stopping or Uninstalling:** While the router static route `223.5.5.5/32 → HA IP` is active and this App is stopped, the device cannot reach the official cloud. To return to standard cloud operation, simply disable or delete the static route in your router.
 
 ---

@@ -211,6 +211,7 @@ Open your router's **LAN → Static Routing** (or **Advanced Routing**) page and
 | `cell_temp_charge_limit_c` | `50.0` | LFP cell max temperature limit (°C) for AC grid charging (> 2 min). |
 | `cell_temp_boost_limit_c` | `53.0` | LFP cell max temperature limit (°C) for `> 800 W` AC boost (> 2 min). |
 | `cloud_bridge_default` | `false` | Initial state of the Cloud Bridge on startup (`false` = 100% local). Always toggleable live via `switch.cloud_bridge`. |
+| `block_cloud_ota` | `true` | Blocks OTA/firmware downlink commands in Cloud Bridge and returns `NXDOMAIN` on `223.5.5.5` DNS for non-MQTT vendor API/update domains. |
 | `cloud_broker_host` | `prodeu-energymanagement-mqtts.hello-tech.com` | Regional Jackery Cloud MQTT broker hostname for the optional Cloud Bridge (EU default). |
 | `cloud_mqtt_verify_tls` | `false` | Strict TLS verification for the upstream Cloud MQTT broker (`8883`). Default `false` in case the upstream broker serves an expired certificate. REST login (`:8000`) always enforces strict TLS verification. |
 | `jackery_email` | *(empty)* | Optional Jackery account email for REST-based Cloud Bridge login (leave empty to reuse auto-discovered device credentials). |
@@ -226,7 +227,11 @@ Open your router's **LAN → Static Routing** (or **Advanced Routing**) page and
   - `host_network: true` & `NET_ADMIN`: Assigns `223.5.5.5/32` to the local loopback interface `lo` at startup and cleanly removes it on shutdown (`SIGTERM`).
   - `homeassistant_api: true`: Connects to Home Assistant Core via `SUPERVISOR_SOCKET` (with TCP fallback) for the Setup Wizard's live entity picker and subscribes exclusively to the configured smart meter, optional AC switch, and `sun.sun`.
   - `ingress: true` (Port `8099`): Serves the Setup Wizard strictly through Home Assistant Ingress — direct LAN requests to port `8099` are rejected with HTTP `403 Forbidden` (only loopback and Supervisor Ingress `172.30.32.0/23` are permitted).
-- **Cloud Bridge TLS:** Optional REST authentication (`:8000`) always enforces strict certificate and hostname verification (`CERT_REQUIRED`).
+- **Cloud Bridge TLS & OTA Protection:** Optional REST authentication (`:8000`) always enforces strict certificate and hostname verification (`CERT_REQUIRED`). With `block_cloud_ota: true` (default), Cloud Bridge drops OTA/firmware downlink commands and the local `223.5.5.5` DNS responder returns `NXDOMAIN` for non-MQTT vendor domains (`*-api.hello-tech.com`, etc.).
+
+> [!TIP]
+> **Preventing Unwanted Cloud Firmware Updates (Recommended):**
+> For maximum protection against silent or forced manufacturer firmware updates that might restrict local access, block outbound internet (`LAN → WAN`) traffic for your Jackery Navi 2000's IP/MAC in your router firewall (e.g., an OpenWrt/OPNsense/UniFi `LAN → WAN REJECT` rule). Local interception (`223.5.5.5/32 → Home Assistant IP` and port `8883`) stays completely inside your LAN and continues working 100% offline. Also avoid accepting Bluetooth (BLE) firmware updates in the official mobile app unless verified safe.
 
 > [!WARNING]
 > **Electrical Safety (`> 800 W` Opt-In):** By default, this App strictly limits AC output to **800 W** (`allow_over_800w_boost: false`). Enabling up to `1200 W` (`allow_over_800w_boost: true`) is entirely at your own risk — always verify your local grid regulations and home circuit wiring/breaker ratings first.

@@ -57,6 +57,7 @@ OPTION_KEYS = (
     "cell_temp_charge_limit_c",
     "cell_temp_boost_limit_c",
     "cloud_bridge_default",
+    "block_cloud_ota",
     "cloud_broker_host",
     "cloud_mqtt_verify_tls",
     "jackery_email",
@@ -168,7 +169,7 @@ def _validate_float(val: Any, field: str, lo: float, hi: float) -> float:
 
 
 def config_to_options_dict(cfg: AppConfig, mask_password: bool = True) -> Dict[str, Any]:
-    """Serialize AppConfig into the 28-key HA options dictionary."""
+    """Serialize AppConfig into the 29-key HA options dictionary."""
     return {
         "ha_host_ip": cfg.ha_host_ip,
         "dns_interception_enabled": bool(cfg.dns_interception_enabled),
@@ -193,6 +194,7 @@ def config_to_options_dict(cfg: AppConfig, mask_password: bool = True) -> Dict[s
         "cell_temp_charge_limit_c": float(cfg.cell_temp_charge_limit_c),
         "cell_temp_boost_limit_c": float(cfg.cell_temp_boost_limit_c),
         "cloud_bridge_default": bool(cfg.cloud_bridge_default),
+        "block_cloud_ota": bool(cfg.block_cloud_ota),
         "cloud_broker_host": cfg.cloud_broker_host,
         "cloud_mqtt_verify_tls": bool(cfg.cloud_mqtt_verify_tls),
         "jackery_email": cfg.jackery_email,
@@ -242,6 +244,7 @@ def validate_and_merge_options(
         "enable_standby_disconnect",
         "deep_standby_night_silence",
         "cloud_bridge_default",
+        "block_cloud_ota",
         "cloud_mqtt_verify_tls",
     ):
         merged[bkey] = bool(merged[bkey])
@@ -651,6 +654,14 @@ WIZARD_HTML = r"""<!DOCTYPE html>
 
     <div class="toggle-row" style="margin-top:14px;">
       <div>
+        <div class="t-title" data-i18n="lbl_block_ota">Block Cloud Firmware / OTA Updates</div>
+        <div class="t-desc" data-i18n="hint_block_ota">Default: ON. Blocks OTA/firmware downlink commands in Cloud Bridge and returns NXDOMAIN for non-MQTT vendor API domains.</div>
+      </div>
+      <input type="checkbox" id="f-block-ota" />
+    </div>
+
+    <div class="toggle-row">
+      <div>
         <div class="t-title" data-i18n="lbl_cloud_def">Enable Cloud Bridge on Startup</div>
         <div class="t-desc" data-i18n="hint_cloud_def">Default: OFF (100% local). You can always toggle Cloud Bridge live anytime via switch.cloud_bridge in Home Assistant.</div>
       </div>
@@ -786,6 +797,8 @@ const I18N = {
     lbl_boost: "Unlock AC Output Limit > 800 W (up to 1200 W)",
     hint_boost: "Default: OFF (strict 800 W limit). Only enable if your home circuit wiring and local grid regulations allow > 800 W.",
     warn_boost: "Warning: Enabling > 800 W is at your own risk. Verify your circuit breaker, wiring, and local plug-in solar regulations first.",
+    lbl_block_ota: "Block Cloud Firmware / OTA Updates",
+    hint_block_ota: "Default: ON. Blocks OTA/firmware downlink commands in Cloud Bridge and returns NXDOMAIN for non-MQTT vendor API domains.",
     lbl_cloud_def: "Enable Cloud Bridge on Startup",
     hint_cloud_def: "Default: OFF (100% local). You can always toggle Cloud Bridge live anytime via switch.cloud_bridge in Home Assistant.",
     lbl_cloud_host: "Regional Jackery Cloud MQTT Broker",
@@ -840,6 +853,8 @@ const I18N = {
     lbl_boost: "AC-Ausgangslimit > 800 W freischalten (bis 1200 W)",
     hint_boost: "Standard: AUS (strikt 800 W). Nur aktivieren, wenn Hausleitung und Vorschriften > 800 W zulassen.",
     warn_boost: "Achtung: > 800 W erfolgt auf eigene Verantwortung. Prüfe vorher Leitungsschutz, Verkabelung und lokale VDE-/Netzbetreiber-Regeln.",
+    lbl_block_ota: "Cloud Firmware- / OTA-Updates blockieren",
+    hint_block_ota: "Standard: EIN. Blockiert OTA-/Firmware-Befehle in der Cloud-Bridge und liefert NXDOMAIN für Nicht-MQTT-Herstellerdomains.",
     lbl_cloud_def: "Cloud-Bridge beim Start standardmäßig aktivieren",
     hint_cloud_def: "Standard: AUS (100 % lokal). Kann jederzeit live über switch.cloud_bridge in Home Assistant umgeschaltet werden.",
     lbl_cloud_host: "Regionaler Jackery Cloud MQTT-Broker",
@@ -979,6 +994,7 @@ function populateForm(opts) {
   document.getElementById("f-standby").checked = !!opts.enable_standby_disconnect;
   document.getElementById("f-night").checked = !!opts.deep_standby_night_silence;
   document.getElementById("f-boost").checked = !!opts.allow_over_800w_boost;
+  document.getElementById("f-block-ota").checked = opts.block_cloud_ota !== false;
   document.getElementById("f-cloud-def").checked = !!opts.cloud_bridge_default;
   document.getElementById("f-cloud-host").value = opts.cloud_broker_host || "prodeu-energymanagement-mqtts.hello-tech.com";
   document.getElementById("f-pcs-temp").value = opts.pcs_temp_limit_c;
@@ -1007,6 +1023,7 @@ function collectFormOptions() {
   base.enable_standby_disconnect = document.getElementById("f-standby").checked;
   base.deep_standby_night_silence = document.getElementById("f-night").checked;
   base.allow_over_800w_boost = document.getElementById("f-boost").checked;
+  base.block_cloud_ota = document.getElementById("f-block-ota").checked;
   base.cloud_bridge_default = document.getElementById("f-cloud-def").checked;
   base.cloud_broker_host = document.getElementById("f-cloud-host").value.trim();
   base.pcs_temp_limit_c = parseFloat(document.getElementById("f-pcs-temp").value);
@@ -1120,7 +1137,7 @@ function renderSummary() {
   const keys = [
     "ha_host_ip","allowed_device_ip","device_name","enable_controller","smart_meter_entity",
     "grid_target_w","deadband_w","ac_outlet_switch_entity","enable_standby_disconnect",
-    "deep_standby_night_silence","allow_over_800w_boost","cloud_bridge_default","cloud_broker_host",
+    "deep_standby_night_silence","allow_over_800w_boost","block_cloud_ota","cloud_bridge_default","cloud_broker_host",
     "pcs_temp_limit_c","cell_temp_charge_limit_c","cell_temp_boost_limit_c","dns_interception_enabled",
     "tls_proxy_enabled","log_level"
   ];

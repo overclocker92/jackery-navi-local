@@ -8,7 +8,7 @@
   - Zero-Config TLS 1.2 MQTT 3.1.1 credential-rewriting proxy (`8883` → Mosquitto `1883`) with automatic device discovery and TOFU device lock
   - Complete Home Assistant MQTT Discovery catalog (140+ EMS, PCS, BMS & STACK sensors, scaling, float deduplication, monotonicity & sentinel guards, plain-text PCS/BMS alarm & error decoding)
   - 16S individual cell voltage, balancing & temperature diagnostics (`cell_overview`, `hw_diagnostics`, manual refresh button)
-  - Local Fake-Cloud handshake + live-toggleable, loop-free Cloud Bridge (`switch.cloud_bridge`)
+  - Local Fake-Cloud handshake + live-toggleable, loop-free Cloud Bridge (`switch.cloud_bridge`) with built-in OTA firmware update blocker (`block_cloud_ota`) and non-MQTT vendor DNS blocking
   - Built-in Control Plane & Zero-Export Controller (PCS direct setpoint, operating modes, target-SOC grid charge, 600–800 W AC limit with opt-in 1200 W boost, verified config writes with retries, thermal guards, EPS/Standby/Anti-Backflow/Feed-Limit/Force-Charge controls)
   - Adaptive polling (`fast` / `slow` / `night_silent`) and optional AC outlet standby disconnect for Deep Standby
   - Native Home Assistant Supervisor Unix-socket (`SUPERVISOR_SOCKET`) REST & WebSocket transport with TCP fallback
