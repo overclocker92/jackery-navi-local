@@ -1,0 +1,54 @@
+name: CI — Tests & HA App Docker Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: pip install paho-mqtt aiohttp pytest pyyaml
+      - name: Validate HA YAML manifests & translations
+        run: |
+          python3 -c '
+          import yaml
+          paths = [
+              "repository.yaml",
+              "jackery_navi_local/config.yaml",
+              "jackery_navi_local/translations/de.yaml",
+              "jackery_navi_local/translations/en.yaml",
+          ]
+          docs = {}
+          for p in paths:
+              with open(p, encoding="utf-8") as f:
+                  data = yaml.safe_load(f)
+              assert isinstance(data, dict), f"Invalid YAML in {p}"
+              docs[p] = data
+          cfg = docs["jackery_navi_local/config.yaml"]
+          opt_keys = set(cfg["options"].keys())
+          assert opt_keys == set(cfg["schema"].keys()), "options/schema mismatch"
+          assert "armv7" not in cfg.get("arch", []), "deprecated armv7 arch must not be present"
+          for lang_path in ("jackery_navi_local/translations/de.yaml", "jackery_navi_local/translations/en.yaml"):
+              tr_keys = set(docs[lang_path].get("configuration", {}).keys())
+              assert tr_keys == opt_keys, f"Translation keys mismatch in {lang_path}: {tr_keys ^ opt_keys}"
+          print("All HA YAML manifests & translations valid and match 1:1")
+          '
+      - name: Run unit test suite
+        env:
+          PYTHONPATH: jackery_navi_local
+        run: pytest -v tests/
+
+  docker-build:
+    runs-on: ubuntu-latest
+    needs: unit-tests
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build HA App image (amd64)
+        run: docker build -t jackery-navi-local:test ./jackery_navi_local
