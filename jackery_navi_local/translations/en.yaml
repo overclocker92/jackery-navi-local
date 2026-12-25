@@ -68,6 +68,9 @@ configuration:
   cloud_bridge_default:
     name: "Enable Cloud Bridge on Startup"
     description: "Default: off (100% local). Can be toggled live anytime via switch.cloud_bridge in Home Assistant."
+  block_cloud_ota:
+    name: "Block Cloud Firmware / OTA Updates"
+    description: "Default: on. Drops Cloud Bridge downlink commands related to OTA/firmware updates and returns NXDOMAIN on 223.5.5.5 DNS for non-MQTT vendor domains. Disable temporarily only if you intentionally want a firmware update."
   cloud_broker_host:
     name: "Jackery Cloud MQTT Broker Hostname"
     description: "Regional MQTT broker hostname for the optional Cloud Bridge (EU default: prodeu-energymanagement-mqtts.hello-tech.com)."

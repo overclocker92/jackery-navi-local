@@ -415,6 +415,7 @@ class JackeryLocalApp:
                 port=self.cfg.dns_port,
                 target_ip=ha_ip,
                 upstream_ip=self.cfg.dns_upstream,
+                block_other_vendor_domains=self.cfg.block_cloud_ota,
             )
             try:
                 await self.dns_responder.start()

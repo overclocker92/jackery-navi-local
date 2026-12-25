@@ -40,6 +40,39 @@ def derive_api_base(broker_host: str) -> str:
     return API_BASE
 
 
+_OTA_CMD_KEYWORDS = ("ota", "upgrade", "firmware", "fw_update", "fw_upgrade", "rom_update", "flash")
+_OTA_PAYLOAD_URL_MARKERS = ("ota_url", "upgrade_url", "firmware_url", "download_url", ".bin", ".img")
+
+
+def is_ota_cloud_command(payload: str) -> tuple[bool, str]:
+    """Detect Cloud -> Device MQTT downlink frames that attempt an OTA / firmware update."""
+    lower_raw = payload.lower()
+    cmd = ""
+    try:
+        parsed = json.loads(payload)
+        if isinstance(parsed, dict):
+            cmd = str(parsed.get("cmd", "")).strip().lower()
+    except json.JSONDecodeError:
+        parsed = None
+
+    # Normal login ACK carries a log-upload file_url; never block standard login handshakes
+    if cmd == "login":
+        return False, ""
+
+    for kw in _OTA_CMD_KEYWORDS:
+        if kw in cmd:
+            return True, f"cmd={cmd}"
+
+    if "update" in cmd and any(m in lower_raw for m in ("http://", "https://", ".bin", "md5", "version", "download")):
+        return True, f"cmd={cmd} with firmware payload"
+
+    for marker in _OTA_PAYLOAD_URL_MARKERS:
+        if marker in lower_raw:
+            return True, f"payload contains '{marker}'"
+
+    return False, ""
+
+
 def _make_mqtt_client(client_id: str) -> mqtt.Client:
     if hasattr(mqtt, "CallbackAPIVersion"):
         return mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id, clean_session=True)
@@ -199,6 +232,7 @@ class CloudBridge:
         self.mode_label: str = "fallback"
         self.msg_uplink: int = 0
         self.msg_downlink: int = 0
+        self.msg_ota_blocked: int = 0
         self.last_activity: str = ""
         self._last_status_publish_ts: float = 0.0
         self._downlink_data_get_logged: int = 0
@@ -364,6 +398,7 @@ class CloudBridge:
             mode = self.mode_label
             up = self.msg_uplink
             down = self.msg_downlink
+            ota_blocked = self.msg_ota_blocked
             last_act = self.last_activity
         if not gw_sn:
             return
@@ -392,6 +427,8 @@ class CloudBridge:
                     "mode": mode,
                     "msg_uplink": up,
                     "msg_downlink": down,
+                    "msg_ota_blocked": ota_blocked,
+                    "block_cloud_ota": self.cfg.block_cloud_ota,
                     "last_activity": last_act,
                     "last_error": err,
                 },
@@ -569,6 +606,19 @@ class CloudBridge:
                     cmd = str(parsed.get("cmd", ""))
             except json.JSONDecodeError:
                 pass
+            if self.cfg.block_cloud_ota:
+                blocked, reason = is_ota_cloud_command(payload)
+                if blocked:
+                    with self.lock:
+                        self.msg_ota_blocked += 1
+                    logger.warning(
+                        "Blocked Cloud -> Jackery OTA/firmware downlink (%s): topic=%s cmd=%s",
+                        reason,
+                        msg.topic,
+                        cmd or "?",
+                    )
+                    self._maybe_publish_status(force=True)
+                    return
             with self.lock:
                 self.msg_downlink += 1
                 down_count = self.msg_downlink

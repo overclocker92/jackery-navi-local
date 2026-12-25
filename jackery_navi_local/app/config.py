@@ -52,6 +52,7 @@ class AppConfig:
 
     # Optional Cloud Bridge
     cloud_bridge_default: bool = False
+    block_cloud_ota: bool = True
     cloud_broker_host: str = "prodeu-energymanagement-mqtts.hello-tech.com"
     cloud_broker_port: int = 8883
     cloud_mqtt_verify_tls: bool = False
@@ -141,6 +142,7 @@ def load_config(options_path: str = OPTIONS_PATH) -> AppConfig:
         publish_unknown_registers=bool(_get("publish_unknown_registers", "PUBLISH_UNKNOWN_REGISTERS", False)),
         device_name=str(_get("device_name", "DEVICE_NAME", "Jackery Navi 2000")).strip() or "Jackery Navi 2000",
         cloud_bridge_default=bool(_get("cloud_bridge_default", "CLOUD_BRIDGE_DEFAULT", False)),
+        block_cloud_ota=bool(_get("block_cloud_ota", "BLOCK_CLOUD_OTA", True)),
         cloud_broker_host=str(
             _get("cloud_broker_host", "CLOUD_BROKER_HOST", "prodeu-energymanagement-mqtts.hello-tech.com")
         ).strip(),

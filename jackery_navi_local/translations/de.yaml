@@ -68,6 +68,9 @@ configuration:
   cloud_bridge_default:
     name: "Cloud-Bridge beim Start standardmäßig aktivieren"
     description: "Standard: aus (100 % lokal). Kann jederzeit live über switch.cloud_bridge in HA umgeschaltet werden."
+  block_cloud_ota:
+    name: "Cloud Firmware- / OTA-Updates blockieren"
+    description: "Standard: ein. Blockiert OTA-/Firmware-Befehle im Cloud-Bridge-Downlink und beantwortet Nicht-MQTT-Herstellerdomains auf 223.5.5.5 mit NXDOMAIN. Nur für bewusste Firmware-Updates vorübergehend deaktivieren."
   cloud_broker_host:
     name: "Jackery Cloud MQTT-Broker Hostname"
     description: "Regionaler MQTT-Broker für die optionale Cloud-Bridge (EU-Standard: prodeu-energymanagement-mqtts.hello-tech.com)."

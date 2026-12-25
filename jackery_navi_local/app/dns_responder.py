@@ -26,6 +26,7 @@ logger = logging.getLogger("jackery.dns")
 
 JACKERY_MQTT_SUFFIX = "hello-tech.com"
 JACKERY_MQTT_KEYWORD = "mqtt"
+VENDOR_BLOCK_SUFFIXES = ("hello-tech.com", "geneverse.com", "jackery.com")
 
 
 def parse_dns_question(packet: bytes) -> Optional[Tuple[str, int, int, int]]:
@@ -70,6 +71,14 @@ def is_jackery_mqtt_domain(qname: str) -> bool:
     return JACKERY_MQTT_KEYWORD in clean
 
 
+def is_other_vendor_domain(qname: str) -> bool:
+    """Match non-MQTT vendor domains (API/OTA/update endpoints) for optional local blocking."""
+    clean = qname.rstrip(".").lower()
+    if not clean or is_jackery_mqtt_domain(clean):
+        return False
+    return any(clean == s or clean.endswith("." + s) for s in VENDOR_BLOCK_SUFFIXES)
+
+
 def build_a_record_response(query: bytes, question_end: int, target_ip: str, ttl: int = 60) -> bytes:
     """Build a clean RFC-1035 A-record response for the first question."""
     txid = query[:2]
@@ -89,6 +98,15 @@ def build_nodata_response(query: bytes, question_end: int) -> bytes:
     """Build a clean NOERROR/NODATA response (e.g. for AAAA queries on intercepted domains)."""
     txid = query[:2]
     flags = b"\x81\x80"
+    counts = struct.pack("!HHHH", 1, 0, 0, 0)
+    return txid + flags + counts + query[12:question_end]
+
+
+def build_nxdomain_response(query: bytes, question_end: int) -> bytes:
+    """Build a clean RFC-1035 NXDOMAIN (RCODE=3) response to block unwanted vendor API/OTA domains."""
+    txid = query[:2]
+    # QR=1, Opcode=0, AA=0, TC=0, RD=1, RA=1, RCODE=3 (NXDOMAIN)
+    flags = b"\x81\x83"
     counts = struct.pack("!HHHH", 1, 0, 0, 0)
     return txid + flags + counts + query[12:question_end]
 
@@ -165,12 +183,20 @@ class _DNSProtocol(asyncio.DatagramProtocol):
     MAX_CONCURRENT_FORWARDS = 16
     MAX_PACKET_BYTES = 1232
 
-    def __init__(self, target_ip: str, upstream_ip: str, loop: asyncio.AbstractEventLoop):
+    def __init__(
+        self,
+        target_ip: str,
+        upstream_ip: str,
+        loop: asyncio.AbstractEventLoop,
+        block_other_vendor_domains: bool = True,
+    ):
         self.target_ip = target_ip
         self.upstream_ip = upstream_ip
         self.loop = loop
+        self.block_other_vendor_domains = block_other_vendor_domains
         self.transport: Optional[asyncio.DatagramTransport] = None
         self.intercept_count = 0
+        self.blocked_count = 0
         self.forward_count = 0
         self.last_intercept_domain = ""
         self.last_client_ip = ""
@@ -201,6 +227,13 @@ class _DNSProtocol(asyncio.DatagramProtocol):
                 logger.debug("DNS intercept (qtype=%d): %s -> NODATA", qtype, qname)
             if self.transport:
                 self.transport.sendto(resp, addr)
+            return
+
+        if self.block_other_vendor_domains and is_other_vendor_domain(qname):
+            self.blocked_count += 1
+            logger.info("DNS blocked non-MQTT vendor domain (OTA guard): %s (%s) -> NXDOMAIN", qname, addr[0])
+            if self.transport:
+                self.transport.sendto(build_nxdomain_response(data, qend), addr)
             return
 
         if self._fwd_sem.locked():
@@ -236,12 +269,20 @@ class _DNSProtocol(asyncio.DatagramProtocol):
 class LoopbackDNSResponder:
     """Manages 223.5.5.5/32 on loopback and serves UDP/53 DNS interception."""
 
-    def __init__(self, bind_ip: str, port: int, target_ip: str, upstream_ip: str = "1.1.1.1"):
+    def __init__(
+        self,
+        bind_ip: str,
+        port: int,
+        target_ip: str,
+        upstream_ip: str = "1.1.1.1",
+        block_other_vendor_domains: bool = True,
+    ):
         # Validate IPv4 addresses strictly before passing to iproute2 / sockets
         self.bind_ip = str(ipaddress.IPv4Address(bind_ip))
         self.port = port
         self.target_ip = str(ipaddress.IPv4Address(target_ip))
         self.upstream_ip = str(ipaddress.IPv4Address(upstream_ip))
+        self.block_other_vendor_domains = block_other_vendor_domains
         self._transport: Optional[asyncio.DatagramTransport] = None
         self._protocol: Optional[_DNSProtocol] = None
         self._added_loopback = False
@@ -254,6 +295,7 @@ class LoopbackDNSResponder:
             "port": self.port,
             "target_ip": self.target_ip,
             "intercept_count": proto.intercept_count if proto else 0,
+            "blocked_count": proto.blocked_count if proto else 0,
             "forward_count": proto.forward_count if proto else 0,
             "last_intercept_domain": proto.last_intercept_domain if proto else "",
             "last_client_ip": proto.last_client_ip if proto else "",
@@ -289,7 +331,7 @@ class LoopbackDNSResponder:
         sock.bind((self.bind_ip, self.port))
         sock.setblocking(False)
         transport, protocol = await loop.create_datagram_endpoint(
-            lambda: _DNSProtocol(self.target_ip, self.upstream_ip, loop),
+            lambda: _DNSProtocol(self.target_ip, self.upstream_ip, loop, self.block_other_vendor_domains),
             sock=sock,
         )
         self._transport = transport

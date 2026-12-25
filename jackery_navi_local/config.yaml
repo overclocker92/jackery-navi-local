@@ -44,6 +44,7 @@ options:
   cell_temp_charge_limit_c: 50.0
   cell_temp_boost_limit_c: 53.0
   cloud_bridge_default: false
+  block_cloud_ota: true
   cloud_broker_host: "prodeu-energymanagement-mqtts.hello-tech.com"
   cloud_mqtt_verify_tls: false
   jackery_email: ""
@@ -73,6 +74,7 @@ schema:
   cell_temp_charge_limit_c: "float(35,60)"
   cell_temp_boost_limit_c: "float(40,60)"
   cloud_bridge_default: "bool"
+  block_cloud_ota: "bool"
   cloud_broker_host: "str"
   cloud_mqtt_verify_tls: "bool"
   jackery_email: "str?"
