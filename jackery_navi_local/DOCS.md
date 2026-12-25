@@ -2,6 +2,8 @@
 
 100% local control, zero-export regulation, and full telemetry for the **Jackery Navi 2000** in Home Assistant — no cloud dependency, no custom DNS server, and no manual extraction of device certificates or passwords.
 
+> **Important — Use at Your Own Risk:** This is an unofficial open-source community project not affiliated with Jackery Inc., Hello-Tech, or Geneverse. Because it communicates directly with your hardware and writes control settings, **damage to the Jackery device, battery, inverter, or connected equipment — as well as warranty implications — cannot be ruled out**. Provided *"as is"* without warranty (MIT License). You are solely responsible for electrical safety and compliance with local grid regulations.
+
 ---
 
 ## Quick Setup (3 Steps)

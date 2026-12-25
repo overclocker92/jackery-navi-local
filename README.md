@@ -7,6 +7,9 @@
 
 Works with any standard home router that supports a single static IPv4 route (e.g., AVM Fritz!Box, UniFi, Asus, TP-Link, Synology, OpenWrt, OPNsense).
 
+> [!IMPORTANT]
+> **Unofficial Community Project — Use at Your Own Risk:** This project is not affiliated with, endorsed by, or supported by Jackery Inc., Hello-Tech, or Geneverse. Because it directly interacts with your device over local network protocols and writes control parameters, **damage to your Jackery unit, battery, inverter, or connected electrical equipment — as well as potential warranty implications — cannot be ruled out**. The software is provided *"as is"* without any warranty under the [MIT License](LICENSE). You are solely responsible for safe operation, home circuit wiring, breaker ratings, and compliance with local grid and plug-in solar regulations.
+
 ---
 
 ## How It Works
