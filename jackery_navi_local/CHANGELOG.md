@@ -3,6 +3,7 @@
 ## 1.0.0
 
 - Initial public release of **Jackery Navi 2000 Local** Home Assistant App:
+  - Built-in **Home Assistant Ingress Setup Wizard** ("Open Web UI", EN/DE) with live Mosquitto/DNS/TLS/device preflight checks, dynamic router static-route guide, live HA entity picker, TOFU lock reset, and direct Supervisor configuration save & restart
   - Built-in `223.5.5.5:53` loopback DNS responder for single-static-route local interception on standard routers
   - Zero-Config TLS 1.2 MQTT 3.1.1 credential-rewriting proxy (`8883` → Mosquitto `1883`) with automatic device discovery and TOFU device lock
   - Complete Home Assistant MQTT Discovery catalog (140+ EMS, PCS, BMS & STACK sensors, scaling, float deduplication, monotonicity & sentinel guards, plain-text PCS/BMS alarm & error decoding)

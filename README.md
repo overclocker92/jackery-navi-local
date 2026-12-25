@@ -32,6 +32,10 @@ flowchart LR
 
 ## Key Features
 
+- **Built-in Setup Wizard (Home Assistant Ingress — "Open Web UI"):**
+  - Guides you step-by-step directly inside Home Assistant (English & German UI): live preflight checks for Mosquitto, DNS (`223.5.5.5:53`), TLS Proxy (`8883`), and Jackery pairing status.
+  - Pre-fills your router static-route instructions with your actual detected Home Assistant LAN IP and one-click copy buttons.
+  - Fetches your Home Assistant power sensors and smart switches live for searchable dropdown selection, validates all settings, and saves directly to the Home Assistant App configuration.
 - **Zero-Config TLS MQTT Proxy (Port `8883`) with TOFU Device Lock:**
   - Automatically generates an RSA-2048 TLS certificate on first startup.
   - Locks onto your first valid Jackery Navi 2000 via *Trust-On-First-Use* (TOFU), storing serial number and credentials atomically in `/data/discovered_device.json` (`chmod 0600`), and rejects any unauthorized LAN clients (with an optional `allowed_device_ip` restriction).
@@ -160,13 +164,12 @@ Open your router's **LAN → Static Routing** (or **Advanced Routing**) page and
    https://github.com/overclocker92/jackery-navi-local
    ```
 4. Close the dialog, refresh the App Store if needed, and install **Jackery Navi 2000 Local**.
-5. Open the **Configuration** tab of the App:
-   - Leave `ha_host_ip` empty for auto-detection, or explicitly enter your Home Assistant LAN IP (recommended if your host has multiple network interfaces).
-   - *(Optional)* Set `smart_meter_entity` to your Home Assistant grid power sensor (in Watts, positive = import, negative = export) to enable zero-export regulation.
-   - *(Optional)* Set `ac_outlet_switch_entity` to your smart plug/relay entity if you want automatic standby disconnect & Deep Standby.
-   - *(Optional)* Set `allowed_device_ip` to your Jackery's LAN IP for an additional IP-level firewall check on port `8883`.
-   - Click **Save**.
-6. Go to the **Info** tab, enable **Start on boot** and **Watchdog**, and click **Start**.
+5. Go to the **Info** tab, enable **Start on boot** and **Watchdog**, and click **Start**.
+6. Click **Open Web UI** to launch the built-in **Setup Wizard** right inside Home Assistant:
+   - Step 1 automatically verifies Mosquitto, Port `8883`, DNS (`223.5.5.5:53`), and your Jackery connection.
+   - Step 2 displays your exact router static route with your detected Home Assistant LAN IP and detects when the Jackery connects.
+   - Steps 3–5 let you pick your Smart Meter power sensor and optional AC outlet switch directly from live Home Assistant dropdowns, review safety/Cloud Bridge settings, and click **Save & Restart App**.
+   *(Alternatively, you can configure every option manually under the App's **Configuration** tab.)*
 
 ---
 
@@ -221,7 +224,8 @@ Open your router's **LAN → Static Routing** (or **Advanced Routing**) page and
 - **TOFU Device Lock:** On the first valid `MQTT CONNECT`, serial number and password are stored atomically in `/data/discovered_device.json` (`chmod 0600`). Subsequent connections are verified using constant-time comparison (`hmac.compare_digest`). To pair a replacement device, delete `/data/discovered_device.json` and restart the App.
 - **Required Container Permissions:**
   - `host_network: true` & `NET_ADMIN`: Assigns `223.5.5.5/32` to the local loopback interface `lo` at startup and cleanly removes it on shutdown (`SIGTERM`).
-  - `homeassistant_api: true`: Connects to Home Assistant Core via `SUPERVISOR_SOCKET` (with TCP fallback) and subscribes exclusively to the configured smart meter, optional AC switch, and `sun.sun`.
+  - `homeassistant_api: true`: Connects to Home Assistant Core via `SUPERVISOR_SOCKET` (with TCP fallback) for the Setup Wizard's live entity picker and subscribes exclusively to the configured smart meter, optional AC switch, and `sun.sun`.
+  - `ingress: true` (Port `8099`): Serves the Setup Wizard strictly through Home Assistant Ingress — direct LAN requests to port `8099` are rejected with HTTP `403 Forbidden` (only loopback and Supervisor Ingress `172.30.32.0/23` are permitted).
 - **Cloud Bridge TLS:** Optional REST authentication (`:8000`) always enforces strict certificate and hostname verification (`CERT_REQUIRED`).
 
 > [!WARNING]

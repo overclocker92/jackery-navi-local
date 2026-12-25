@@ -42,6 +42,14 @@ from app.dns_responder import (
 )
 from app.fake_cloud import FakeCloudHandshake, build_diagnostics_poll_payload
 from app.ha_client import HomeAssistantClient, extract_subscribe_entities_updates
+from app.setup_wizard import (
+    OPTION_KEYS,
+    SetupWizardServer,
+    config_to_options_dict,
+    filter_ha_entities,
+    is_allowed_ingress_peer,
+    validate_and_merge_options,
+)
 from app.registers import (
     ENABLE_CONFIG_BITS,
     EMS_ALARM_BITS,
@@ -573,7 +581,7 @@ def test_discovery_availability_and_ac_limit_cap():
     assert ac_cfg["max"] == 800
     assert man_cfg["max"] == 800
     assert ac_cfg["availability_topic"] == AVAILABILITY_TOPIC
-    assert any(t == AVAILABILITY_TOPIC and p == "online" and r is True for t, p, _ in msgs)
+    assert any(t == AVAILABILITY_TOPIC and p == "online" and r is True for t, p, r in msgs)
 
     msgs_1200 = []
     dm_1200 = DiscoveryManager(lambda t, p, r: msgs_1200.append((t, p, r)), max_ac_limit_w=1200)
@@ -1328,3 +1336,156 @@ def test_controller_slow_cell_poll_and_alarm_detail_autopoll(tmp_path):
         ctrl.tel.last_seen_ts = 2000.0
         ctrl.tick()
         assert any("37840897" in p for _, p, _ in published)
+
+
+# ---------------------------------------------------------------------------
+# Ingress Setup Wizard tests
+# ---------------------------------------------------------------------------
+def test_setup_wizard_ingress_peer_allowlist():
+    for ok_ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1", "172.30.32.2", "172.30.33.4", "::ffff:172.30.32.2"):
+        assert is_allowed_ingress_peer(ok_ip) is True
+    for bad_ip in ("192.0.2.50", "192.168.178.10", "10.0.0.5", "172.30.34.1", "", None, "invalid"):
+        assert is_allowed_ingress_peer(bad_ip) is False
+
+
+def test_setup_wizard_entity_filtering():
+    raw = [
+        {"entity_id": "sensor.living_room_temp", "friendly_name": "Living Temp", "state": "21.5", "unit": "°C", "device_class": "temperature"},
+        {"entity_id": "sensor.kettle_power", "friendly_name": "Kettle Power", "state": "0", "unit": "W", "device_class": "power"},
+        {"entity_id": "sensor.grid_smart_meter_w", "friendly_name": "Grid Smart Meter", "state": "312", "unit": "W", "device_class": "power"},
+        {"entity_id": "sensor.jackery_navi_2000_pv_power", "friendly_name": "Jackery Navi 2000 PV", "state": "400", "unit": "W", "device_class": "power"},
+        {"entity_id": "switch.ac_plug", "friendly_name": "Balcony AC Plug", "state": "on", "unit": "", "device_class": ""},
+        {"entity_id": "switch.jackery_navi_2000_cloud_bridge", "friendly_name": "Jackery Cloud Bridge", "state": "off", "unit": "", "device_class": ""},
+        {"entity_id": "input_boolean.manual_ac_gate", "friendly_name": "Manual AC Gate", "state": "on", "unit": "", "device_class": ""},
+    ]
+    res = filter_ha_entities(raw)
+    meter_ids = [x["entity_id"] for x in res["power_sensors"]]
+    switch_ids = [x["entity_id"] for x in res["switches"]]
+    assert meter_ids == ["sensor.grid_smart_meter_w", "sensor.kettle_power"]
+    assert switch_ids == ["switch.ac_plug", "input_boolean.manual_ac_gate"]
+
+
+def test_setup_wizard_option_validation_and_password_preservation():
+    cfg = AppConfig(ha_host_ip=DEMO_HA_IP, jackery_password="keep_me_secret_pw")
+    masked = config_to_options_dict(cfg, mask_password=True)
+    assert masked["jackery_password"] == ""
+    assert tuple(masked.keys()) == OPTION_KEYS
+
+    merged = validate_and_merge_options(
+        cfg,
+        {
+            "smart_meter_entity": "sensor.grid_w",
+            "grid_target_w": "15",
+            "deadband_w": 20,
+            "allow_over_800w_boost": True,
+            "jackery_password": "",
+            "log_level": "debug",
+        },
+    )
+    assert merged["smart_meter_entity"] == "sensor.grid_w"
+    assert merged["grid_target_w"] == 15
+    assert merged["allow_over_800w_boost"] is True
+    assert merged["jackery_password"] == "keep_me_secret_pw"
+    assert merged["log_level"] == "DEBUG"
+
+    cleared = validate_and_merge_options(cfg, {"clear_jackery_password": True})
+    assert cleared["jackery_password"] == ""
+
+    for bad_payload in (
+        {"ha_host_ip": "999.999.1.1"},
+        {"allowed_device_ip": "not-an-ip"},
+        {"grid_target_w": 500},
+        {"deadband_w": 2},
+        {"pcs_temp_limit_c": 120.0},
+        {"log_level": "TRACE"},
+    ):
+        try:
+            validate_and_merge_options(cfg, bad_payload)
+            raise AssertionError(f"Expected ValueError for {bad_payload!r}")
+        except ValueError:
+            pass
+
+
+def test_setup_wizard_http_endpoints_and_ingress_guard():
+    import asyncio
+    from aiohttp.test_utils import TestClient, TestServer
+
+    saved_calls = []
+    restarted = []
+    reset_calls = []
+    cfg = AppConfig(ha_host_ip=DEMO_HA_IP, jackery_password="super_secret_password")
+
+    async def _list_entities():
+        return [
+            {"entity_id": "sensor.grid_power", "friendly_name": "Grid Power", "state": "250", "unit": "W", "device_class": "power"},
+            {"entity_id": "switch.balcony_plug", "friendly_name": "Balcony Plug", "state": "on", "unit": "", "device_class": ""},
+        ]
+
+    async def _save_options(opts):
+        saved_calls.append(opts)
+        return True, "ok"
+
+    async def _restart_self():
+        restarted.append(True)
+        return True, "ok"
+
+    wizard = SetupWizardServer(
+        get_status_fn=lambda: {
+            "detected_ha_ip": DEMO_HA_IP,
+            "ha_api_enabled": True,
+            "mqtt": {"connected": True, "host": "core-mosquitto", "port": 1883},
+            "dns": {"enabled": True, "running": True, "bind_ip": "223.5.5.5", "intercept_count": 1, "last_client_ip": DEMO_DEV_IP, "error": ""},
+            "tls": {"enabled": True, "running": True, "listen_port": 8883, "active_sessions": 1, "locked_sn": DEMO_SN, "last_peer_ip": DEMO_DEV_IP, "error": ""},
+            "device": {"online": True, "gw_sn": DEMO_SN, "soc": 65.0, "pv_w": 420.0, "ac_ist_w": 210.0, "mode": "Automatik (Nulleinspeisung)"},
+            "cloud": {"enabled": False, "connected": False, "broker_host": cfg.cloud_broker_host},
+            "options": config_to_options_dict(cfg, mask_password=True),
+            "has_jackery_password": True,
+        },
+        get_config_fn=lambda: cfg,
+        list_entities_fn=_list_entities,
+        save_options_fn=_save_options,
+        restart_self_fn=_restart_self,
+        reset_tofu_lock_fn=lambda: (reset_calls.append(True) or True),
+    )
+
+    async def _run():
+        app = wizard.build_app()
+        async with TestClient(TestServer(app)) as client:
+            r_idx = await client.get("/")
+            assert r_idx.status == 200
+            html = await r_idx.text()
+            assert "Jackery Navi 2000 Local" in html
+
+            r_st = await client.get("/api/status")
+            assert r_st.status == 200
+            st = await r_st.json()
+            assert st["options"]["jackery_password"] == ""
+            assert st["device"]["gw_sn"] == DEMO_SN
+
+            r_ent = await client.get("/api/entities")
+            assert r_ent.status == 200
+            ents = await r_ent.json()
+            assert ents["power_sensors"][0]["entity_id"] == "sensor.grid_power"
+            assert ents["switches"][0]["entity_id"] == "switch.balcony_plug"
+
+            r_bad = await client.post("/api/options", json={"options": {"deadband_w": 999}})
+            assert r_bad.status == 400
+
+            r_ok = await client.post(
+                "/api/options",
+                json={"options": {"smart_meter_entity": "sensor.grid_power", "grid_target_w": 12}, "restart": False},
+            )
+            assert r_ok.status == 200
+            assert len(saved_calls) == 1
+            assert saved_calls[0]["smart_meter_entity"] == "sensor.grid_power"
+            assert saved_calls[0]["jackery_password"] == "super_secret_password"
+
+            r_rst = await client.post("/api/reset-lock")
+            assert r_rst.status == 200
+            assert reset_calls == [True]
+
+            with patch("app.setup_wizard.is_allowed_ingress_peer", return_value=False):
+                r_forbid = await client.get("/api/status")
+                assert r_forbid.status == 403
+
+    asyncio.run(_run())

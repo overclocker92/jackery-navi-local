@@ -26,16 +26,17 @@ Example for **AVM Fritz!Box**: *Home Network → Network → Network Settings �
 
 *(If you already use custom router DNAT/DNS rules pointing port `8883` directly to Mosquitto, you can disable `dns_interception_enabled` and `tls_proxy_enabled` in the configuration.)*
 
-### 3. Configure & Start the App
+### 3. Start the App & Open the Setup Wizard
 
-1. Open the **Configuration** tab:
-   - Optionally set `ha_host_ip` (recommended if your host has multiple network interfaces).
-   - Optionally configure `smart_meter_entity` (grid power in W: positive = import, negative = export) for zero-export regulation.
-   - Optionally configure `ac_outlet_switch_entity` (smart plug/relay) for automatic standby disconnect & Deep Standby.
-   - Optionally set `allowed_device_ip` to your Jackery's LAN IP.
-2. Save and start the App.
+1. Enable **Start on boot** and **Watchdog**, then click **Start**.
+2. Click **Open Web UI** to launch the built-in **Setup Wizard** (English & German):
+   - Verifies Mosquitto, Port `8883`, DNS (`223.5.5.5:53`), and live Jackery connection status.
+   - Displays your router static route pre-filled with your detected Home Assistant LAN IP.
+   - Lets you select your Smart Meter power sensor and optional AC outlet switch from live Home Assistant dropdowns, review safety & Cloud Bridge options, and click **Save & Restart App**.
 3. Briefly reconnect the Jackery's Wi-Fi or toggle its AC outlet for 10 seconds to trigger immediate local pairing.
 4. All sensors and controls appear automatically under **Settings → Devices & Services → MQTT → Jackery Navi 2000**.
+
+*(All options can also be edited anytime directly under the App's **Configuration** tab.)*
 
 ---
 
