@@ -1,0 +1,85 @@
+configuration:
+  ha_host_ip:
+    name: "Home Assistant LAN IP (optional)"
+    description: "Leave empty for auto-detection. Returned in DNS answers for Jackery MQTT broker queries."
+  dns_interception_enabled:
+    name: "Built-in 223.5.5.5 DNS Responder"
+    description: "Binds 223.5.5.5/32 on loopback to intercept the device's hardcoded DNS queries via one router static route. Disable if using custom router redirection."
+  dns_bind_ip:
+    name: "DNS Bind IP"
+    description: "Hardcoded DNS IP queried by the Jackery Navi 2000 firmware (default: 223.5.5.5)."
+  dns_upstream:
+    name: "Upstream DNS"
+    description: "External DNS server used by Cloud Bridge and forwarded queries (default: 1.1.1.1)."
+  tls_proxy_enabled:
+    name: "Zero-Config TLS MQTT Proxy (Port 8883)"
+    description: "Terminates MQTTS from the device with an auto-generated certificate, extracts device credentials automatically, and forwards to Mosquitto (1883). Clear port 8883 in Mosquitto first."
+  tls_listen_port:
+    name: "TLS Proxy Port"
+    description: "Standard Jackery MQTTS port (default: 8883)."
+  allowed_device_ip:
+    name: "Allowed Jackery LAN IP (optional, recommended)"
+    description: "In addition to the automatic TOFU device lock (serial + password), only accept port 8883 TLS connections from this LAN IP."
+  discovery_prefix:
+    name: "MQTT Discovery Prefix"
+    description: "Default: homeassistant. Change if you want to isolate a test instance."
+  device_name:
+    name: "Device Name in Home Assistant"
+    description: "Display name under Settings → Devices."
+  publish_unknown_registers:
+    name: "Publish Unknown Registers"
+    description: "Enable only for diagnostics — creates additional raw register entities."
+  enable_fake_cloud:
+    name: "Local Fake-Cloud Handshake"
+    description: "Answers login, time, and report frames locally whenever Cloud Bridge is off."
+  enable_controller:
+    name: "Enable Built-in Control Plane & Zero-Export"
+    description: "Exposes operating mode, AC output limit, grid charge target SOC, EPS switch, device controls, and zero-export controller via MQTT Discovery."
+  allow_over_800w_boost:
+    name: "Unlock AC Output Limit > 800 W (up to 1200 W, at your own risk!)"
+    description: "Default: off (max 800 W). Only enable if your home wiring and local grid regulations permit > 800 W."
+  smart_meter_entity:
+    name: "Smart Meter Power Entity (W, optional)"
+    description: "Home Assistant entity ID reporting grid power (positive = import, negative = export)."
+  grid_target_w:
+    name: "Grid Import Target (W)"
+    description: "Small target buffer to prevent unintentional export (default: 10 W)."
+  deadband_w:
+    name: "Controller Deadband (±W)"
+    description: "Ignore small grid fluctuations within this window (default: 15 W)."
+  ac_outlet_switch_entity:
+    name: "Switchable Jackery AC Outlet Entity (optional)"
+    description: "Optional smart relay/plug entity for automatic standby disconnect (saves 15–25 W AC standby) & Deep Standby."
+  enable_standby_disconnect:
+    name: "Enable AC Standby Disconnect"
+    description: "Disconnects the configured outlet after 5 min idle (empty battery or 'Hold Battery' mode); reconnects in Auto mode at PV > 120 W or SOC >= Min+6%."
+  deep_standby_night_silence:
+    name: "Radio Silence for Deep Standby (Night & Post-Disconnect Idle)"
+    description: "Mutes polling after idle AC disconnect (when PV = 0) and overnight while the AC outlet is off (after one 15s final snapshot); automatically resumes on PV start or sunrise."
+  pcs_temp_limit_c:
+    name: "Inverter / PCS Thermal Limit (°C)"
+    description: "Aborts grid charging and resets > 800 W boost to 800 W when exceeded for 2 min (default: 75 °C)."
+  cell_temp_charge_limit_c:
+    name: "LFP Cell Thermal Limit — Grid Charge (°C)"
+    description: "Aborts AC grid charging when max cell temperature exceeds this value for 2 min (default: 50 °C)."
+  cell_temp_boost_limit_c:
+    name: "LFP Cell Thermal Limit — Boost > 800 W (°C)"
+    description: "Resets AC output limit to 800 W when max cell temperature exceeds this value for 2 min (default: 53 °C)."
+  cloud_bridge_default:
+    name: "Enable Cloud Bridge on Startup"
+    description: "Default: off (100% local). Can be toggled live anytime via switch.cloud_bridge in Home Assistant."
+  cloud_broker_host:
+    name: "Jackery Cloud MQTT Broker Hostname"
+    description: "Regional MQTT broker hostname for the optional Cloud Bridge (EU default: prodeu-energymanagement-mqtts.hello-tech.com)."
+  cloud_mqtt_verify_tls:
+    name: "Strictly verify Cloud MQTT TLS certificate"
+    description: "Default: off in case the upstream MQTT broker serves an expired server certificate. REST login (:8000) always enforces strict TLS verification."
+  jackery_email:
+    name: "Jackery Account Email (optional)"
+    description: "Only needed for REST-based Cloud Bridge login; leave empty to use auto-discovered gateway credentials."
+  jackery_password:
+    name: "Jackery Account Password (optional)"
+    description: "Only needed for REST-based Cloud Bridge login."
+  log_level:
+    name: "Log Level"
+    description: "Verbosity of application logs."

@@ -1,0 +1,76 @@
+name: "Jackery Navi 2000 Local"
+version: "1.0.0"
+slug: "jackery_navi_local"
+description: "100 % lokale Steuerung & Telemetrie für den Jackery Navi 2000 in Home Assistant — ohne Cloud-Zwang und ohne Router-Hacks (integrierter DNS-Responder, Zero-Config TLS-Proxy, 140+ Sensoren, 16S-Zelldiagnose, Nulleinspeisung & schaltbare Cloud-Bridge)."
+url: "https://github.com/overclocker92/jackery-navi-local"
+arch:
+  - aarch64
+  - amd64
+init: false
+startup: application
+boot: auto
+host_network: true
+homeassistant_api: true
+privileged:
+  - NET_ADMIN
+services:
+  - "mqtt:need"
+stage: experimental
+options:
+  ha_host_ip: ""
+  dns_interception_enabled: true
+  dns_bind_ip: "223.5.5.5"
+  dns_upstream: "1.1.1.1"
+  tls_proxy_enabled: true
+  tls_listen_port: 8883
+  allowed_device_ip: ""
+  discovery_prefix: "homeassistant"
+  device_name: "Jackery Navi 2000"
+  publish_unknown_registers: false
+  enable_fake_cloud: true
+  enable_controller: true
+  allow_over_800w_boost: false
+  smart_meter_entity: ""
+  grid_target_w: 10
+  deadband_w: 15
+  ac_outlet_switch_entity: ""
+  enable_standby_disconnect: true
+  deep_standby_night_silence: true
+  pcs_temp_limit_c: 75.0
+  cell_temp_charge_limit_c: 50.0
+  cell_temp_boost_limit_c: 53.0
+  cloud_bridge_default: false
+  cloud_broker_host: "prodeu-energymanagement-mqtts.hello-tech.com"
+  cloud_mqtt_verify_tls: false
+  jackery_email: ""
+  jackery_password: ""
+  log_level: "INFO"
+schema:
+  ha_host_ip: "str?"
+  dns_interception_enabled: "bool"
+  dns_bind_ip: "str"
+  dns_upstream: "str"
+  tls_proxy_enabled: "bool"
+  tls_listen_port: "int(1024,65535)"
+  allowed_device_ip: "str?"
+  discovery_prefix: "str"
+  device_name: "str"
+  publish_unknown_registers: "bool"
+  enable_fake_cloud: "bool"
+  enable_controller: "bool"
+  allow_over_800w_boost: "bool"
+  smart_meter_entity: "str?"
+  grid_target_w: "int(-50,100)"
+  deadband_w: "int(5,100)"
+  ac_outlet_switch_entity: "str?"
+  enable_standby_disconnect: "bool"
+  deep_standby_night_silence: "bool"
+  pcs_temp_limit_c: "float(55,85)"
+  cell_temp_charge_limit_c: "float(35,60)"
+  cell_temp_boost_limit_c: "float(40,60)"
+  cloud_bridge_default: "bool"
+  cloud_broker_host: "str"
+  cloud_mqtt_verify_tls: "bool"
+  jackery_email: "str?"
+  jackery_password: "password?"
+  log_level: "list(DEBUG|INFO|WARNING|ERROR)"

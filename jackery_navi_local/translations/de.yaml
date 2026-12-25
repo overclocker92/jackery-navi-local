@@ -1,0 +1,85 @@
+configuration:
+  ha_host_ip:
+    name: "Home Assistant LAN-IP (optional)"
+    description: "Leer lassen für automatische Erkennung. Ziel-IP für DNS-Antworten auf den Jackery-Broker."
+  dns_interception_enabled:
+    name: "Eingebauter 223.5.5.5 DNS-Responder"
+    description: "Bindet 223.5.5.5/32 auf lo und beantwortet Jackery-MQTT-Anfragen lokal über eine statische Router-Route. Bei eigener Router-Umleitung deaktivierbar."
+  dns_bind_ip:
+    name: "DNS-Bind-IP"
+    description: "Vom Jackery Navi 2000 genutzte DNS-IP (Standard: 223.5.5.5)."
+  dns_upstream:
+    name: "Upstream-DNS"
+    description: "Externer DNS für die Cloud-Bridge und weitergeleitete Domains (Standard: 1.1.1.1)."
+  tls_proxy_enabled:
+    name: "Zero-Config TLS-MQTT-Proxy (Port 8883)"
+    description: "Nimmt MQTTS vom Jackery ohne manuelle Zertifikate oder Passwörter an und leitet an Mosquitto (1883) weiter. Port 8883 in Mosquitto vorher leeren."
+  tls_listen_port:
+    name: "TLS-Proxy Port"
+    description: "MQTTS-Port des Jackery Navi 2000 (Standard: 8883)."
+  allowed_device_ip:
+    name: "Erlaubte Jackery LAN-IP (optional, empfohlen)"
+    description: "Zusätzlich zum automatischen TOFU-Geräte-Lock (Seriennummer + Passwort) nur Verbindungen von dieser LAN-IP auf Port 8883 zulassen."
+  discovery_prefix:
+    name: "MQTT Discovery Prefix"
+    description: "Standard: homeassistant. Kann bei Bedarf für getrennte Test-Instanzen angepasst werden."
+  device_name:
+    name: "Gerätename in Home Assistant"
+    description: "Anzeigename unter Einstellungen → Geräte."
+  publish_unknown_registers:
+    name: "Unbekannte Register ebenfalls publizieren"
+    description: "Nur für Diagnosezwecke aktivieren — legt sonst zusätzliche Roh-Sensoren an."
+  enable_fake_cloud:
+    name: "Lokaler Fake-Cloud-Handshake"
+    description: "Beantwortet Login-, Zeit- und Report-Frames lokal, solange die Cloud-Bridge ausgeschaltet ist."
+  enable_controller:
+    name: "Eingebaute Steuerung & Nulleinspeisung aktivieren"
+    description: "Stellt Steuerungsmodus, AC-Limit, Ziel-SOC-Netzladung, EPS, Gerätesteuerung & Nulleinspeisung direkt als HA-Entitäten bereit."
+  allow_over_800w_boost:
+    name: "AC-Ausgangslimit > 800 W freischalten (bis 1200 W, eigene Verantwortung!)"
+    description: "Standard: aus (max. 800 W). Nur aktivieren, wenn Hausleitung und lokale Vorschriften > 800 W zulassen."
+  smart_meter_entity:
+    name: "Smart-Meter-Sensor (Gesamtleistung in W, optional)"
+    description: "HA-Entity-ID deines Stromzählers (positiv = Netzbezug, negativ = Einspeisung), z. B. sensor.smart_meter_leistung."
+  grid_target_w:
+    name: "Ziel-Netzbezug (W)"
+    description: "Leichter Ziel-Puffer gegen ungewollte Einspeisung (Standard: 10 W)."
+  deadband_w:
+    name: "Regler-Totband (±W)"
+    description: "Regelruhe um den Zielwert (Standard: 15 W)."
+  ac_outlet_switch_entity:
+    name: "Schaltbare AC-Steckdose des Jackery (optional)"
+    description: "Entity-ID eines schaltbaren Relais bzw. Zwischensteckers für automatischen Standby-Schutz (spart 15–25 W AC-Standby) & Deep Standby."
+  enable_standby_disconnect:
+    name: "AC-Standby-Schutz aktivieren"
+    description: "Trennt die konfigurierte Steckdose nach 5 Min. Leerlauf (bei leerem Akku oder im Modus 'Akku halten') und schaltet im Automatik-Modus bei > 120 W PV oder SOC ≥ Min+6 % automatisch wieder zu."
+  deep_standby_night_silence:
+    name: "Funkstille für Deep Standby (Nacht & nach Standby-Trennung)"
+    description: "Pausiert das Polling nach Standby-Trennung (ohne PV) sowie nachts bei ausgeschalteter Steckdose nach einem finalen 15-s-Snapshot; wacht bei PV-Start oder Sonnenaufgang automatisch auf."
+  pcs_temp_limit_c:
+    name: "Temperaturschutz Wechselrichter / PCS (°C)"
+    description: "Ab dieser Temperatur (> 2 Min.) wird Netz-Ladung gestoppt und Boost auf 800 W reduziert (Standard: 75 °C)."
+  cell_temp_charge_limit_c:
+    name: "Temperaturschutz LFP-Zellen bei Netz-Ladung (°C)"
+    description: "Bricht Netz-Ladung ab, wenn die maximale Zelltemperatur diesen Wert > 2 Min. überschreitet (Standard: 50 °C)."
+  cell_temp_boost_limit_c:
+    name: "Temperaturschutz LFP-Zellen bei > 800 W Boost (°C)"
+    description: "Reduziert das AC-Limit zurück auf 800 W, wenn die maximale Zelltemperatur diesen Wert > 2 Min. überschreitet (Standard: 53 °C)."
+  cloud_bridge_default:
+    name: "Cloud-Bridge beim Start standardmäßig aktivieren"
+    description: "Standard: aus (100 % lokal). Kann jederzeit live über switch.cloud_bridge in HA umgeschaltet werden."
+  cloud_broker_host:
+    name: "Jackery Cloud MQTT-Broker Hostname"
+    description: "Regionaler MQTT-Broker für die optionale Cloud-Bridge (EU-Standard: prodeu-energymanagement-mqtts.hello-tech.com)."
+  cloud_mqtt_verify_tls:
+    name: "Cloud-MQTT TLS-Zertifikat strikt prüfen"
+    description: "Standard: aus, falls der Hersteller-MQTT-Broker ein abgelaufenes Server-Zertifikat ausliefert. Der REST-Login (:8000) prüft TLS immer strikt."
+  jackery_email:
+    name: "Jackery Account E-Mail (optional)"
+    description: "Nur nötig für REST-Login der Cloud-Bridge; leer lassen nutzt automatisch die erkannten Gateway-Credentials."
+  jackery_password:
+    name: "Jackery Account Passwort (optional)"
+    description: "Nur nötig für REST-Login der Cloud-Bridge."
+  log_level:
+    name: "Log-Level"
+    description: "Detailgrad der App-Logs."
