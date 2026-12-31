@@ -46,6 +46,8 @@ DEVICE_ONLINE_TIMEOUT_S = 900.0
 VDE_STARTUP_WINDOW_S = 90.0
 # BMS low-SOC discharge hysteresis unlock delta above soc_min (%)
 BMS_DISCHARGE_UNLOCK_DELTA_PCT = 3.0
+# Standby-disconnect SOC tolerance above soc_min (%) to absorb 1-2% LFP resting voltage rebound & HA restarts
+STANDBY_SOC_TOLERANCE_PCT = 2.0
 # Verified config write parameters
 CONFIG_WRITE_RETRY_INTERVAL_S = 5.0
 CONFIG_WRITE_MAX_ATTEMPTS = 3
@@ -723,7 +725,7 @@ class JackeryController:
                 if (
                     not self.st.ac_outlet_on
                     and self.set_outlet
-                    and (self.tel.soc > self.st.soc_min or self.tel.pv_w > 120.0)
+                    and (self.tel.soc > (self.st.soc_min + STANDBY_SOC_TOLERANCE_PCT) or self.tel.pv_w > 120.0)
                 ):
                     self.st.disconnected_for_idle = False
                     self.set_outlet(True)
@@ -1142,7 +1144,7 @@ class JackeryController:
                 and not self.st.eps_on
             )
             empty_and_idle = (
-                self.tel.soc <= self.st.soc_min
+                self.tel.soc <= (self.st.soc_min + STANDBY_SOC_TOLERANCE_PCT)
                 and self.tel.pv_w < 5.0
                 and abs(self.tel.ac_ist_w) <= 10.0
                 and not self.st.eps_on

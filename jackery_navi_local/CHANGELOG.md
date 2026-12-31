@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1
+
+- **Standby-Schutz / AC Outlet Disconnect:** Tolerate up to `+2%` SOC above `soc_min` (`STANDBY_SOC_TOLERANCE_PCT = 2.0`) when PV < 5 W and AC output ≤ 10 W for 5 minutes. Prevents a deadband trap after LFP resting-voltage rebound (e.g. `10% → 11%`) or Home Assistant restarts where the inverter stayed idle at `0 W` while the AC outlet remained powered on. Reconnect threshold remains `soc_min + 6%` (4% hysteresis band).
+
 ## 1.0.0
 
 - Initial public release of **Jackery Navi 2000 Local** Home Assistant App:
