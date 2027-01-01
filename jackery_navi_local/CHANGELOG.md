@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.2
+
+- **Restored `battery_15d_history` (`Akku 15-Tage-Statistik`) sensor:** Re-added the rolling 15-day daily charge/discharge energy statistics sensor (`jackery_local_<gw_sn>_battery_15d_history`), computed locally from the monotonic BMS hardware Wh registers (`37848065` charge / `37849089` discharge) with decrease & glitch-jump guards, midnight rollover publishing, and atomic persistence in `/data/battery_15d_history.json`.
+
 ## 1.0.1
 
 - **Standby-Schutz / AC Outlet Disconnect:** Tolerate up to `+2%` SOC above `soc_min` (`STANDBY_SOC_TOLERANCE_PCT = 2.0`) when PV < 5 W and AC output ≤ 10 W for 5 minutes. Prevents a deadband trap after LFP resting-voltage rebound (e.g. `10% → 11%`) or Home Assistant restarts where the inverter stayed idle at `0 W` while the AC outlet remained powered on. Reconnect threshold remains `soc_min + 6%` (4% hysteresis band).
