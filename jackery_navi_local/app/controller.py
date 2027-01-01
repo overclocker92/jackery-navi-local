@@ -33,6 +33,7 @@ from .discovery import AFTER_CHARGE_MODES, MODES
 from .fake_cloud import (
     build_cell_poll_payload,
     build_data_set_payload,
+    build_history_poll_payloads,
     build_poll_payload,
     build_single_get_payload,
 )
@@ -54,6 +55,8 @@ CONFIG_WRITE_MAX_ATTEMPTS = 3
 # Periodic 16S cell diagnostics polling cadence (fast vs slow mode)
 CELL_POLL_INTERVAL_S = 60.0
 CELL_POLL_SLOW_INTERVAL_S = 900.0
+# Periodic hardware 15-day battery history polling cadence (30 min; skipped in night_silent)
+HISTORY_POLL_INTERVAL_S = 1800.0
 # Feature-flag register (23375873) bit positions
 BIT_AUTO_STANDBY = 1 << 2     # bit 2: Low-Power / Auto-Standby
 BIT_DEEP_STANDBY_2H = 1 << 5  # bit 5: 2h Deep-Standby Shutdown
@@ -121,6 +124,7 @@ class ControllerState:
     # Polling state
     last_poll_ts: float = 0.0
     last_cell_poll_ts: float = 0.0
+    last_history_poll_ts: float = 0.0
     polling_mode_label: str = "slow"
 
 
@@ -244,6 +248,7 @@ class JackeryController:
         self._last_published_online: Optional[bool] = None
         self._pending_initial_poll_ts: Optional[float] = None
         self._pending_cell_poll_ts: Optional[float] = None
+        self._pending_history_poll_ts: Optional[float] = None
         self._saved_soc_max: Optional[int] = None
         self._stale_warned: bool = False
         self._outlet_seeded: bool = False
@@ -350,6 +355,13 @@ class JackeryController:
         self.publish(self._cloud_topic(), build_cell_poll_payload(self.gw_sn), False)
         self.st.last_cell_poll_ts = time.monotonic()
 
+    def _send_history_poll(self) -> None:
+        if not self.gw_sn:
+            return
+        for payload in build_history_poll_payloads(self.gw_sn):
+            self.publish(self._cloud_topic(), payload, False)
+        self.st.last_history_poll_ts = time.monotonic()
+
     def _send_alarm_detail_poll(self) -> None:
         if not self.gw_sn:
             return
@@ -414,10 +426,12 @@ class JackeryController:
         return self.tel.last_seen_ts > 0 and (time.monotonic() - self.tel.last_seen_ts) < DEVICE_ONLINE_TIMEOUT_S
 
     def schedule_initial_poll(self, delay_s: float = 2.0) -> None:
-        """Schedule a one-shot full register snapshot (+ cell poll 5s later) after gateway login."""
+        """Schedule paced initial full snapshot (+ cell poll +5s, history poll +10s) after gateway login."""
         now = time.monotonic()
         self._pending_initial_poll_ts = now + max(0.5, delay_s)
         self._pending_cell_poll_ts = now + max(0.5, delay_s) + 5.0
+        self._pending_history_poll_ts = now + max(0.5, delay_s) + 10.0
+        self.st.last_history_poll_ts = now
 
     def on_ha_connected(self) -> None:
         """Refresh live non-retained sensors right after HA Core reconnects."""
@@ -428,6 +442,7 @@ class JackeryController:
             logger.info("HA Core connected -> refreshing live Jackery telemetry")
             self._send_poll()
             self._send_cell_poll()
+            self._send_history_poll()
             if (self._last_ems_alarm_raw or 0) != 0 or (self._last_ems_fault_raw or 0) != 0:
                 self._send_alarm_detail_poll()
 
@@ -672,9 +687,10 @@ class JackeryController:
         val = payload.strip()
 
         if control_name == "refresh_diag":
-            logger.info("Manual diagnostics & 16S cell refresh requested for %s", self.gw_sn)
+            logger.info("Manual diagnostics, 16S cell & 15d history refresh requested for %s", self.gw_sn)
             self._send_poll(full=True)
             self._send_cell_poll()
+            self._send_history_poll()
             return
 
         if control_name == "reboot":
@@ -1003,6 +1019,13 @@ class JackeryController:
                 logger.info("Sending initial 16S cell & diagnostics poll for %s", self.gw_sn)
                 self._send_cell_poll()
 
+        if self._pending_history_poll_ts is not None and now >= self._pending_history_poll_ts:
+            self._pending_history_poll_ts = None
+            poll_mode = determine_poll_mode(self.tel, self.st, self.cfg.deep_standby_night_silence)
+            if poll_mode != "night_silent":
+                logger.info("Sending initial 15-day battery history poll for %s", self.gw_sn)
+                self._send_history_poll()
+
         if not self.cfg.enable_controller:
             return
 
@@ -1057,11 +1080,15 @@ class JackeryController:
                     self._send_poll()
                 if self._pending_cell_poll_ts is None and (now - self.st.last_cell_poll_ts) >= CELL_POLL_INTERVAL_S:
                     self._send_cell_poll()
+                if self._pending_history_poll_ts is None and (now - self.st.last_history_poll_ts) >= HISTORY_POLL_INTERVAL_S:
+                    self._send_history_poll()
             elif poll_mode == "slow":
                 if self._pending_initial_poll_ts is None and (now - self.st.last_poll_ts) >= self.cfg.slow_poll_interval_s:
                     self._send_poll()
                 if self._pending_cell_poll_ts is None and (now - self.st.last_cell_poll_ts) >= CELL_POLL_SLOW_INTERVAL_S:
                     self._send_cell_poll()
+                if self._pending_history_poll_ts is None and (now - self.st.last_history_poll_ts) >= HISTORY_POLL_INTERVAL_S:
+                    self._send_history_poll()
 
         # 4. Periodic 60s PCS-Direct keepalive ONLY when AC outlet is ON and device has been seen
         if (

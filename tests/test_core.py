@@ -1309,12 +1309,14 @@ def test_controller_device_controls_rmw_verified_writes_and_bounds(tmp_path):
         ctrl.on_telemetry({"23120897": 0.0})
         assert ctrl.st.eps_on is False
 
-        # 4. Refresh diagnostics sends both full poll & 16S cell poll
+        # 4. Refresh diagnostics sends full poll, 16S cell poll & 2 explicit 15-day history frames
         published.clear()
         ctrl.handle_control_command("refresh_diag", "PRESS")
         gets = [p for _, p, _ in published if '"data_get"' in p]
-        assert len(gets) == 2
+        assert len(gets) == 4
         assert any("37840897" in p for p in gets)
+        assert any("37852161" in p for p in gets)
+        assert any("37853185" in p for p in gets)
 
     # 5. Verified write retries after 5s and reconciles after 3 failed attempts
     published.clear()
