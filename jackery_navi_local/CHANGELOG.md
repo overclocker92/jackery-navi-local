@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.3
+
+- **Native hardware 15-day battery history (`battery_15d_history`):** Replaced the temporary `v1.0.2` local BMS counter tracker (`battery_history.py`) with the genuine Jackery Navi 2000 15-day hardware history registers (`37852161..37852175` charge / `37853185..37853199` discharge, plus STACK fallback `239149057..239149071` / `239150081..239150095`), aggregated into `Akku 15-Tage-Statistik` without emitting 60 individual sensors.
+- **Explicit paced history polling (no wildcards):** Added `build_history_poll_payloads()` emitting two compact 15-register `data_get` frames (`bms1`), polled delayed after login (`+10s`), on HA Core reconnect, on manual `refresh_diag`, and every 30 minutes outside `night_silent`.
+
 ## 1.0.2
 
 - **Restored `battery_15d_history` (`Akku 15-Tage-Statistik`) sensor:** Re-added the rolling 15-day daily charge/discharge energy statistics sensor (`jackery_local_<gw_sn>_battery_15d_history`), computed locally from the monotonic BMS hardware Wh registers (`37848065` charge / `37849089` discharge) with decrease & glitch-jump guards, midnight rollover publishing, and atomic persistence in `/data/battery_15d_history.json`.

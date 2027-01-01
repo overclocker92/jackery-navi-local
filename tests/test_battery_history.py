@@ -1,144 +1,277 @@
-"""Unit tests for the rolling 15-day BMS battery history tracker."""
+"""Tests for native hardware 15-day battery history registers & explicit polling."""
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import sys
-import tempfile
-import unittest
-from datetime import datetime, timezone
+from unittest.mock import patch
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "jackery_navi_local"))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "jackery_navi_local")))
 
-from app.battery_history import (  # noqa: E402
-    BMS_CHARGE_ENERGY_REG,
-    BMS_DISCHARGE_ENERGY_REG,
-    BatteryHistoryTracker,
+from app.config import AppConfig
+from app.controller import HISTORY_POLL_INTERVAL_S, JackeryController
+from app.discovery import DiscoveryManager
+from app.fake_cloud import build_cell_poll_payload, build_history_poll_payloads
+from app.registers import (
+    HIST_15D_CHARGE_BASE_ID,
+    HIST_15D_DAYS,
+    HIST_15D_DISCHARGE_BASE_ID,
+    POLL_HIST_15D_CHARGE_METERS,
+    POLL_HIST_15D_DISCHARGE_METERS,
+    STACK_HIST_15D_CHARGE_BASE_ID,
+    STACK_HIST_15D_DISCHARGE_BASE_ID,
 )
-from app.discovery import DiscoveryManager  # noqa: E402
+
+DEMO_SN = "JN2000DEMO00001"
 
 
-class TestBatteryHistoryTracker(unittest.TestCase):
-    def test_baseline_and_accumulation_across_days(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "battery_15d_history.json")
-            tracker = BatteryHistoryTracker(storage_path=path, save_interval_s=0.0)
-
-            d1 = datetime(2026, 12, 30, 10, 0, tzinfo=timezone.utc)
-            # First reading only establishes baseline (zero Wh logged)
-            self.assertTrue(tracker.update(BMS_CHARGE_ENERGY_REG, 350000, now=d1))
-            self.assertTrue(tracker.update(BMS_DISCHARGE_ENERGY_REG, 323000, now=d1))
-
-            state, attrs = tracker.build_payload(now=d1)
-            self.assertEqual(state, "0.00")
-            self.assertEqual(len(attrs["days"]), 15)
-            self.assertEqual(attrs["days"][-1]["date"], "2026-12-30")
-            self.assertEqual(attrs["days"][-1]["days_ago"], 0)
-            self.assertEqual(attrs["days"][0]["days_ago"], 14)
-
-            # Day 1 charge/discharge
-            tracker.update(BMS_CHARGE_ENERGY_REG, 350800, now=d1)
-            tracker.update(BMS_DISCHARGE_ENERGY_REG, 323600, now=d1)
-
-            # Day 2 rollover
-            d2 = datetime(2026, 12, 31, 9, 0, tzinfo=timezone.utc)
-            tracker.update(BMS_CHARGE_ENERGY_REG, 351200, now=d2)
-            tracker.update(BMS_DISCHARGE_ENERGY_REG, 323900, now=d2)
-            tracker.save(force=True)
-
-            # Reload from disk and verify persistence
-            reloaded = BatteryHistoryTracker(storage_path=path, save_interval_s=0.0)
-            state2, attrs2 = reloaded.build_payload(now=d2)
-            self.assertEqual(state2, "0.90")
-            self.assertEqual(attrs2["sum_charge_kwh"], 1.2)
-            self.assertEqual(attrs2["sum_discharge_kwh"], 0.9)
-            self.assertEqual(attrs2["efficiency_pct"], 75.0)
-            self.assertEqual(attrs2["active_days"], 2)
-            self.assertEqual(attrs2["today_charge_kwh"], 0.4)
-            self.assertEqual(attrs2["today_discharge_kwh"], 0.3)
-            self.assertEqual(attrs2["days"][-2]["charge_wh"], 800)
-            self.assertEqual(attrs2["days"][-2]["discharge_wh"], 600)
-
-    def test_guards_against_decrease_and_huge_jump(self) -> None:
-        tracker = BatteryHistoryTracker(storage_path=None, max_step_wh=5000.0)
-        t = datetime(2027, 1, 1, 12, 0, tzinfo=timezone.utc)
-        tracker.update(BMS_CHARGE_ENERGY_REG, 100000, now=t)
-        tracker.update(BMS_CHARGE_ENERGY_REG, 100500, now=t)
-        # Decrease resets baseline without lowering daily bucket
-        tracker.update(BMS_CHARGE_ENERGY_REG, 99000, now=t)
-        # Huge glitch jump is ignored and resets baseline
-        tracker.update(BMS_CHARGE_ENERGY_REG, 200000, now=t)
-        # Subsequent normal delta still accumulates cleanly
-        tracker.update(BMS_CHARGE_ENERGY_REG, 200250, now=t)
-        _, attrs = tracker.build_payload(now=t)
-        self.assertEqual(attrs["days"][-1]["charge_wh"], 750)
-
-    def test_discovery_publishes_battery_15d_history(self) -> None:
-        published = []
-
-        def pub(topic: str, payload: str, retain: bool = False) -> None:
-            published.append((topic, payload, retain))
-
-        with tempfile.TemporaryDirectory() as tmp:
-            dm = DiscoveryManager(
-                publish_fn=pub,
-                history_path=os.path.join(tmp, "history.json"),
-            )
-            gw_sn = "HA2A16100063HH3"
-            dm.process_gateway_payload(
-                {
-                    "cmd": "data_report",
-                    "gw_sn": gw_sn,
-                    "info": {
-                        "dev_list": [
-                            {
-                                "dev_sn": f"{gw_sn}_BMS1",
-                                "meter_list": [
-                                    [BMS_CHARGE_ENERGY_REG, "350000"],
-                                    [BMS_DISCHARGE_ENERGY_REG, "323000"],
-                                ],
-                            }
-                        ]
-                    },
-                }
-            )
-            # Bypass 30s publish throttle for deterministic unit test
-            dm._last_history_publish_ts = 0.0
-            dm.process_gateway_payload(
-                {
-                    "cmd": "data_report",
-                    "gw_sn": gw_sn,
-                    "info": {
-                        "dev_list": [
-                            {
-                                "dev_sn": f"{gw_sn}_BMS1",
-                                "meter_list": [
-                                    [BMS_CHARGE_ENERGY_REG, "350500"],
-                                    [BMS_DISCHARGE_ENERGY_REG, "323400"],
-                                ],
-                            }
-                        ]
-                    },
-                }
-            )
-
-            disc_topics = [t for t, _, _ in published if "battery_15d_history/config" in t]
-            self.assertEqual(len(disc_topics), 1)
-            disc_payload = json.loads(
-                [p for t, p, _ in published if t == disc_topics[0]][0]
-            )
-            self.assertEqual(disc_payload["unique_id"], f"jackery_local_{gw_sn}_battery_15d_history")
-            self.assertEqual(disc_payload["unit_of_measurement"], "kWh")
-            self.assertEqual(disc_payload["device_class"], "energy")
-
-            state_vals = [p for t, p, _ in published if t == f"jackery_local/{gw_sn}/diag/battery_15d_history"]
-            self.assertEqual(state_vals[-1], "0.40")
-            attr_vals = [json.loads(p) for t, p, _ in published if t == f"jackery_local/{gw_sn}/diag/battery_15d_history_attrs"]
-            self.assertEqual(attr_vals[-1]["today_charge_kwh"], 0.5)
-            self.assertEqual(attr_vals[-1]["today_discharge_kwh"], 0.4)
-            self.assertEqual(len(attr_vals[-1]["days"]), 15)
+def _extract_history_publish(msgs):
+    state = None
+    attrs = None
+    for topic, payload, _ in msgs:
+        if topic.endswith("/diag/battery_15d_history"):
+            state = payload
+        elif topic.endswith("/diag/battery_15d_history_attrs"):
+            attrs = json.loads(payload)
+    return state, attrs
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_history_bms_registers_and_no_individual_sensors():
+    msgs = []
+    dm = DiscoveryManager(lambda t, p, r: msgs.append((t, p, r)), publish_unknown=True)
+    dm.publish_control_entities(DEMO_SN)
+
+    cfgs = {t: json.loads(p) for t, p, _ in msgs if t.endswith("/config")}
+    assert f"homeassistant/sensor/jackery_local_{DEMO_SN}/battery_15d_history/config" in cfgs
+
+    msgs.clear()
+    meters = []
+    for i in range(HIST_15D_DAYS):
+        meters.append([str(HIST_15D_CHARGE_BASE_ID + i), str((i + 1) * 100)])
+        meters.append([str(HIST_15D_DISCHARGE_BASE_ID + i), str((i + 1) * 80)])
+
+    dm.process_gateway_payload(
+        {
+            "cmd": "data_get",
+            "gw_sn": DEMO_SN,
+            "info": {"dev_list": [{"dev_sn": f"bms1_{DEMO_SN}", "meter_list": meters}]},
+        }
+    )
+
+    # Even with publish_unknown=True, none of the 30 individual history registers may emit HA sensors
+    individual_cfgs = [
+        t
+        for t, _, _ in msgs
+        if t.endswith("/config")
+        and (
+            any(f"/{HIST_15D_CHARGE_BASE_ID + i}/" in t for i in range(HIST_15D_DAYS))
+            or any(f"/{HIST_15D_DISCHARGE_BASE_ID + i}/" in t for i in range(HIST_15D_DAYS))
+        )
+    ]
+    assert individual_cfgs == []
+
+    state, attrs = _extract_history_publish(msgs)
+    expected_total_chg_wh = sum((i + 1) * 100 for i in range(HIST_15D_DAYS))  # 12000 Wh
+    expected_total_dis_wh = sum((i + 1) * 80 for i in range(HIST_15D_DAYS))  # 9600 Wh
+    assert state == str(round(expected_total_dis_wh / 1000.0, 2))
+    assert attrs["sum_charge_kwh"] == round(expected_total_chg_wh / 1000.0, 2)
+    assert attrs["sum_discharge_kwh"] == round(expected_total_dis_wh / 1000.0, 2)
+    assert attrs["avg_charge_kwh"] == round(expected_total_chg_wh / 1000.0 / HIST_15D_DAYS, 2)
+    assert attrs["avg_discharge_kwh"] == round(expected_total_dis_wh / 1000.0 / HIST_15D_DAYS, 2)
+    assert attrs["efficiency_pct"] == 80.0
+    assert attrs["active_days"] == HIST_15D_DAYS
+    assert attrs["today_charge_kwh"] == 0.1
+    assert attrs["today_discharge_kwh"] == 0.08
+    assert len(attrs["days"]) == HIST_15D_DAYS
+    assert attrs["days"][0]["days_ago"] == HIST_15D_DAYS - 1
+    assert attrs["days"][-1]["days_ago"] == 0
+    assert attrs["days"][-1]["date"] == datetime.datetime.now().astimezone().date().isoformat()
+    assert "updated" in attrs
+
+    # Identical payload must be deduplicated
+    msgs.clear()
+    dm.process_gateway_payload(
+        {
+            "cmd": "data_get",
+            "gw_sn": DEMO_SN,
+            "info": {"dev_list": [{"dev_sn": f"bms1_{DEMO_SN}", "meter_list": meters}]},
+        }
+    )
+    assert _extract_history_publish(msgs) == (None, None)
+
+    # After reset_cache(), identical payload must republish
+    dm.reset_cache()
+    msgs.clear()
+    dm.process_gateway_payload(
+        {
+            "cmd": "data_get",
+            "gw_sn": DEMO_SN,
+            "info": {"dev_list": [{"dev_sn": f"bms1_{DEMO_SN}", "meter_list": meters}]},
+        }
+    )
+    state2, _ = _extract_history_publish(msgs)
+    assert state2 == state
+
+
+def test_history_stack_fallback_bms_precedence_and_zero_charge():
+    msgs = []
+    dm = DiscoveryManager(lambda t, p, r: msgs.append((t, p, r)), publish_unknown=True)
+
+    # Only STACK discharge present for day 0, STACK charge+discharge for day 1, BMS overrides day 1
+    dm.process_gateway_payload(
+        {
+            "cmd": "data_get",
+            "gw_sn": DEMO_SN,
+            "info": {
+                "dev_list": [
+                    {
+                        "dev_sn": f"stack_{DEMO_SN}",
+                        "meter_list": [
+                            [str(STACK_HIST_15D_DISCHARGE_BASE_ID + 0), "500"],
+                            [str(STACK_HIST_15D_CHARGE_BASE_ID + 1), "900"],
+                            [str(STACK_HIST_15D_DISCHARGE_BASE_ID + 1), "700"],
+                        ],
+                    }
+                ]
+            },
+        }
+    )
+    # No individual STACK history sensors emitted
+    assert not any(
+        t.endswith("/config")
+        and (str(STACK_HIST_15D_CHARGE_BASE_ID + 1) in t or str(STACK_HIST_15D_DISCHARGE_BASE_ID + 0) in t)
+        for t, _, _ in msgs
+    )
+
+    state, attrs = _extract_history_publish(msgs)
+    assert state == "1.2"
+    assert attrs["today_discharge_kwh"] == 0.5
+    assert attrs["days"][-2]["charge_kwh"] == 0.9
+    assert attrs["days"][-2]["discharge_kwh"] == 0.7
+    assert attrs["active_days"] == 2
+
+    # BMS value overrides STACK fallback for day 1
+    msgs.clear()
+    dm.process_gateway_payload(
+        {
+            "cmd": "data_get",
+            "gw_sn": DEMO_SN,
+            "info": {
+                "dev_list": [
+                    {
+                        "dev_sn": f"bms1_{DEMO_SN}",
+                        "meter_list": [
+                            [str(HIST_15D_CHARGE_BASE_ID + 1), "1000"],
+                            [str(HIST_15D_DISCHARGE_BASE_ID + 1), "800"],
+                        ],
+                    }
+                ]
+            },
+        }
+    )
+    _, attrs2 = _extract_history_publish(msgs)
+    assert attrs2["days"][-2]["charge_kwh"] == 1.0
+    assert attrs2["days"][-2]["discharge_kwh"] == 0.8
+
+    # Fresh manager with only discharge (0 charge) reports efficiency_pct=None
+    msgs_zero = []
+    dm_zero = DiscoveryManager(lambda t, p, r: msgs_zero.append((t, p, r)))
+    dm_zero.process_gateway_payload(
+        {
+            "cmd": "data_get",
+            "gw_sn": DEMO_SN,
+            "info": {
+                "dev_list": [
+                    {
+                        "dev_sn": f"bms1_{DEMO_SN}",
+                        "meter_list": [
+                            [str(HIST_15D_CHARGE_BASE_ID + 0), "0"],
+                            [str(HIST_15D_DISCHARGE_BASE_ID + 0), "-5"],
+                        ],
+                    }
+                ]
+            },
+        }
+    )
+    _, attrs_zero = _extract_history_publish(msgs_zero)
+    assert attrs_zero["efficiency_pct"] is None
+    assert attrs_zero["today_discharge_kwh"] == 0.0
+    assert attrs_zero["active_days"] == 0
+
+
+def test_history_poll_payloads_use_explicit_meter_lists_no_wildcards():
+    frames = build_history_poll_payloads(DEMO_SN)
+    assert len(frames) == 2
+
+    parsed = [json.loads(f) for f in frames]
+    for p in parsed:
+        assert p["cmd"] == "data_get"
+        dev_list = p["info"]["dev_list"]
+        assert len(dev_list) == 1
+        assert dev_list[0]["dev_sn"] == f"bms1_{DEMO_SN}"
+        meter_list = dev_list[0].get("meter_list")
+        assert isinstance(meter_list, list) and len(meter_list) == HIST_15D_DAYS
+
+    assert parsed[0]["info"]["dev_list"][0]["meter_list"] == POLL_HIST_15D_CHARGE_METERS
+    assert parsed[1]["info"]["dev_list"][0]["meter_list"] == POLL_HIST_15D_DISCHARGE_METERS
+    assert parsed[0]["info"]["dev_list"][0]["meter_list"][0] == str(HIST_15D_CHARGE_BASE_ID)
+    assert parsed[0]["info"]["dev_list"][0]["meter_list"][-1] == str(HIST_15D_CHARGE_BASE_ID + HIST_15D_DAYS - 1)
+    assert parsed[1]["info"]["dev_list"][0]["meter_list"][0] == str(HIST_15D_DISCHARGE_BASE_ID)
+    assert parsed[1]["info"]["dev_list"][0]["meter_list"][-1] == str(HIST_15D_DISCHARGE_BASE_ID + HIST_15D_DAYS - 1)
+
+    # Cell poll also has no wildcard entries
+    cell_parsed = json.loads(build_cell_poll_payload(DEMO_SN))
+    for dev in cell_parsed["info"]["dev_list"]:
+        assert isinstance(dev.get("meter_list"), list) and len(dev["meter_list"]) > 0
+
+
+def test_controller_history_polling_schedule_and_night_silence(tmp_path):
+    published = []
+    cfg = AppConfig(data_dir=str(tmp_path), gateway_sn=DEMO_SN)
+    ctrl = JackeryController(cfg, lambda t, p, r: published.append((t, p, r)))
+
+    # 1. Delayed initial history poll after login
+    with patch("app.controller.time.monotonic", return_value=100.0):
+        ctrl.mark_seen()
+        ctrl.schedule_initial_poll(delay_s=2.0)
+        assert ctrl._pending_history_poll_ts == 112.0
+
+    published.clear()
+    with patch("app.controller.time.monotonic", return_value=111.0):
+        ctrl.tick()
+        assert not any(str(HIST_15D_CHARGE_BASE_ID) in p for _, p, _ in published)
+
+    with patch("app.controller.time.monotonic", return_value=112.5):
+        ctrl._pending_initial_poll_ts = None
+        ctrl._pending_cell_poll_ts = None
+        ctrl.tick()
+        assert any(str(HIST_15D_CHARGE_BASE_ID) in p for _, p, _ in published)
+        assert any(str(HIST_15D_DISCHARGE_BASE_ID) in p for _, p, _ in published)
+
+    # 2. Periodic refresh in slow mode after HISTORY_POLL_INTERVAL_S
+    published.clear()
+    with patch("app.controller.time.monotonic", return_value=112.5 + HISTORY_POLL_INTERVAL_S + 1.0):
+        ctrl.tel.last_seen_ts = 112.5 + HISTORY_POLL_INTERVAL_S + 1.0
+        ctrl.tick()
+        assert any(str(HIST_15D_CHARGE_BASE_ID) in p for _, p, _ in published)
+        assert any(str(HIST_15D_DISCHARGE_BASE_ID) in p for _, p, _ in published)
+
+    # 3. Suppressed in night_silent mode
+    published.clear()
+    ctrl.st.ac_outlet_on = False
+    ctrl.st.sun_below_horizon = True
+    ctrl.st.last_history_poll_ts = 0.0
+    ctrl._pending_history_poll_ts = 0.0
+    with patch("app.controller.time.monotonic", return_value=5000.0):
+        ctrl.tel.last_seen_ts = 5000.0
+        ctrl.tick()
+        assert not any(str(HIST_15D_CHARGE_BASE_ID) in p for _, p, _ in published)
+        assert not any(str(HIST_15D_DISCHARGE_BASE_ID) in p for _, p, _ in published)
+
+    # 4. Manual refresh_diag always fetches history immediately
+    published.clear()
+    ctrl.handle_control_command("refresh_diag", "PRESS")
+    assert any(str(HIST_15D_CHARGE_BASE_ID) in p for _, p, _ in published)
+    assert any(str(HIST_15D_DISCHARGE_BASE_ID) in p for _, p, _ in published)
