@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 import logging
 import math
-import time
-from typing import Any, Callable, Dict, Optional, Set
-
-from .battery_history import BMS_CHARGE_ENERGY_REG, BMS_DISCHARGE_ENERGY_REG, BatteryHistoryTracker
+from typing import Any, Callable, Dict, Set
 
 from .registers import (
     BMS_ALARM_A_BITS,
@@ -23,6 +21,9 @@ from .registers import (
     ENABLE_CONFIG_BITS,
     EMS_ALARM_BITS,
     EMS_FAULT_BITS,
+    HIST_15D_CHARGE_BASE_ID,
+    HIST_15D_DAYS,
+    HIST_15D_DISCHARGE_BASE_ID,
     KNOWN_SENSORS,
     LIFETIME_MONOTONIC_IDS,
     PCS_ALARM_A_BITS,
@@ -30,6 +31,8 @@ from .registers import (
     PCS_ALARM_C_BITS,
     PCS_ALARM_D_BITS,
     ROUTINE_ALARM_REPORT_IDS,
+    STACK_HIST_15D_CHARGE_BASE_ID,
+    STACK_HIST_15D_DISCHARGE_BASE_ID,
     TEXT_REGISTER_IDS,
     decode_active_bits,
     decode_alarm_register_text,
@@ -107,7 +110,6 @@ class DiscoveryManager:
         publish_unknown: bool = False,
         enable_controller: bool = True,
         max_ac_limit_w: int = 800,
-        history_path: Optional[str] = None,
     ):
         self.publish = publish_fn
         self.prefix = discovery_prefix
@@ -140,16 +142,19 @@ class DiscoveryManager:
         self._pcs_alarm_raw: Dict[str, int] = {}
         self._bms_alarm_raw: Dict[str, int] = {}
 
-        # Rolling 15-day BMS charge/discharge history (persisted locally)
-        self.battery_history = BatteryHistoryTracker(storage_path=history_path)
-        self._last_history_publish_ts: float = 0.0
+        # Hardware 15-day battery energy history (Wh, indexed by days_ago 0..14)
+        self._hist_bms_charge_wh: Dict[int, int] = {}
+        self._hist_bms_discharge_wh: Dict[int, int] = {}
+        self._hist_stack_charge_wh: Dict[int, int] = {}
+        self._hist_stack_discharge_wh: Dict[int, int] = {}
+        self._last_published_history_sig: str = ""
 
     def reset_cache(self) -> None:
         """Clear discovery cache on MQTT reconnect while preserving guards & snapshots."""
         self._published_sensors.clear()
         self._published_controls_for.clear()
         self._last_published_sensor_values.clear()
-        self._last_history_publish_ts = 0.0
+        self._last_published_history_sig = ""
 
     def clear_value_cache(self) -> None:
         """Clear publish deduplication cache (e.g. on HA Core reconnect) so live non-retained sensors re-publish."""
@@ -757,22 +762,81 @@ class DiscoveryManager:
         self.publish(f"{base}/hw_diagnostics", state_txt, True)
         self.publish(f"{base}/hw_diagnostics_attrs", json.dumps(attrs, separators=(",", ":")), True)
 
-    def _publish_battery_15d_history(self, gw_sn: str, force: bool = False) -> None:
-        if not gw_sn:
-            return
-        now_m = time.monotonic()
-        if not force and self._last_history_publish_ts > 0.0 and (now_m - self._last_history_publish_ts) < 30.0:
-            return
-        state_str, attrs = self.battery_history.build_payload()
-        base = f"jackery_local/{gw_sn}/diag"
-        self.publish(f"{base}/battery_15d_history", state_str, True)
-        self.publish(f"{base}/battery_15d_history_attrs", json.dumps(attrs, separators=(",", ":")), True)
-        self._last_history_publish_ts = now_m
+    def _ingest_history_15d(self, s_id: str, num_val: float) -> bool:
+        """Capture hardware 15-day battery charge/discharge registers (Wh) into the aggregator."""
+        try:
+            pid = int(s_id)
+        except ValueError:
+            return False
 
-    def maybe_publish_battery_15d_history(self, gw_sn: str) -> None:
-        """Publish battery_15d_history if midnight rolled over or never published."""
-        if gw_sn and (self._last_history_publish_ts == 0.0 or self.battery_history.has_date_changed()):
-            self._publish_battery_15d_history(gw_sn, force=True)
+        wh = max(0, int(round(num_val)))
+        if HIST_15D_CHARGE_BASE_ID <= pid < HIST_15D_CHARGE_BASE_ID + HIST_15D_DAYS:
+            self._hist_bms_charge_wh[pid - HIST_15D_CHARGE_BASE_ID] = wh
+            return True
+        if HIST_15D_DISCHARGE_BASE_ID <= pid < HIST_15D_DISCHARGE_BASE_ID + HIST_15D_DAYS:
+            self._hist_bms_discharge_wh[pid - HIST_15D_DISCHARGE_BASE_ID] = wh
+            return True
+        if STACK_HIST_15D_CHARGE_BASE_ID <= pid < STACK_HIST_15D_CHARGE_BASE_ID + HIST_15D_DAYS:
+            self._hist_stack_charge_wh[pid - STACK_HIST_15D_CHARGE_BASE_ID] = wh
+            return True
+        if STACK_HIST_15D_DISCHARGE_BASE_ID <= pid < STACK_HIST_15D_DISCHARGE_BASE_ID + HIST_15D_DAYS:
+            self._hist_stack_discharge_wh[pid - STACK_HIST_15D_DISCHARGE_BASE_ID] = wh
+            return True
+        return False
+
+    def _publish_battery_15d_history(self, gw_sn: str) -> None:
+        now_local = datetime.datetime.now().astimezone()
+        today = now_local.date()
+        days = []
+        total_chg_wh = 0
+        total_dis_wh = 0
+        active_days = 0
+
+        for days_ago in range(HIST_15D_DAYS - 1, -1, -1):
+            chg_wh = self._hist_bms_charge_wh.get(days_ago, self._hist_stack_charge_wh.get(days_ago, 0))
+            dis_wh = self._hist_bms_discharge_wh.get(days_ago, self._hist_stack_discharge_wh.get(days_ago, 0))
+            day_date = today - datetime.timedelta(days=days_ago)
+            total_chg_wh += chg_wh
+            total_dis_wh += dis_wh
+            if chg_wh > 0 or dis_wh > 0:
+                active_days += 1
+            days.append(
+                {
+                    "date": day_date.isoformat(),
+                    "label": day_date.strftime("%d.%m."),
+                    "days_ago": days_ago,
+                    "charge_wh": chg_wh,
+                    "discharge_wh": dis_wh,
+                    "charge_kwh": round(chg_wh / 1000.0, 3),
+                    "discharge_kwh": round(dis_wh / 1000.0, 3),
+                }
+            )
+
+        sum_chg_kwh = round(total_chg_wh / 1000.0, 2)
+        sum_dis_kwh = round(total_dis_wh / 1000.0, 2)
+        eff_pct = round((total_dis_wh / total_chg_wh) * 100.0, 1) if total_chg_wh > 0 else None
+        today_entry = days[-1]
+
+        sig = json.dumps(days, separators=(",", ":"))
+        if sig == self._last_published_history_sig:
+            return
+        self._last_published_history_sig = sig
+
+        attrs = {
+            "days": days,
+            "sum_charge_kwh": sum_chg_kwh,
+            "sum_discharge_kwh": sum_dis_kwh,
+            "avg_charge_kwh": round(total_chg_wh / 1000.0 / HIST_15D_DAYS, 2),
+            "avg_discharge_kwh": round(total_dis_wh / 1000.0 / HIST_15D_DAYS, 2),
+            "efficiency_pct": eff_pct,
+            "today_charge_kwh": today_entry["charge_kwh"],
+            "today_discharge_kwh": today_entry["discharge_kwh"],
+            "active_days": active_days,
+            "updated": now_local.isoformat(timespec="seconds"),
+        }
+        base = f"jackery_local/{gw_sn}/diag"
+        self.publish(f"{base}/battery_15d_history", str(sum_dis_kwh), True)
+        self.publish(f"{base}/battery_15d_history_attrs", json.dumps(attrs, separators=(",", ":")), True)
 
     def _iter_meter_entries(self, info: Dict[str, Any], gw_sn: str) -> list[tuple[str, str, str]]:
         """Normalize both nested dev_list dicts and flat alarm_list 4-tuples into (dev_sn, s_id, raw)."""
@@ -852,6 +916,11 @@ class DiscoveryManager:
 
                     numeric_updates[s_id] = num_val
 
+                    # Aggregate hardware 15-day battery history (never emit 60 individual sensors)
+                    if self._ingest_history_15d(s_id, num_val):
+                        history_dirty = True
+                        continue
+
                     # Aggregate individual 16S cells
                     if self._ingest_cell_multipoint(s_id, raw, num_val):
                         cells_dirty = True
@@ -888,10 +957,6 @@ class DiscoveryManager:
                     elif s_id in _DIAG_SCALAR_MAP:
                         self._diag_state[_DIAG_SCALAR_MAP[s_id]] = num_val
                         diag_dirty = True
-
-                    if s_id in (BMS_CHARGE_ENERGY_REG, BMS_DISCHARGE_ENERGY_REG):
-                        if self.battery_history.update(s_id, num_val):
-                            history_dirty = True
                 else:
                     if s_id in _DIAG_SCALAR_MAP and str_val:
                         self._diag_state[_DIAG_SCALAR_MAP[s_id]] = str_val
@@ -930,6 +995,6 @@ class DiscoveryManager:
         if diag_dirty:
             self._publish_hw_diagnostics(gw_sn)
         if history_dirty:
-            self._publish_battery_15d_history(gw_sn, force=(self._last_history_publish_ts == 0.0))
+            self._publish_battery_15d_history(gw_sn)
 
         return numeric_updates
