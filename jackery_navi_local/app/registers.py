@@ -517,6 +517,13 @@ CELL_BAL_BASE_ID = 37842945    # Individual cell balancing flag, +0..+15
 CELL_TEMP_BASE_ID = 33647617   # Cell temperature probes (°C), +0..+15
 CELL_COUNT_MAX = 16
 
+# Hardware 15-day daily battery energy history (Wh; index 0 = today, ..., 14 = 14 days ago)
+HIST_15D_DAYS = 15
+HIST_15D_CHARGE_BASE_ID = 37852161
+HIST_15D_DISCHARGE_BASE_ID = 37853185
+STACK_HIST_15D_CHARGE_BASE_ID = 239149057
+STACK_HIST_15D_DISCHARGE_BASE_ID = 239150081
+
 # Live instantaneous values are NOT retained so HA restarts never display stale Watt/Amp values.
 LIVE_NO_RETAIN_DEV_CLS: Set[str] = {"power", "current", "frequency", "apparent_power", "reactive_power"}
 LIVE_NO_RETAIN_IDS: Set[str] = {"50488321", "50488322", "100767745", "50382849"}
@@ -596,6 +603,10 @@ POLL_DIAG_BMS_CELL_METERS = (
     + [str(CELL_TEMP_BASE_ID + i) for i in range(8)]
     + ["37804033", "33619969"]
 )
+
+# Explicit 15-register frames for hardware 15-day battery energy history (no wildcard data_get)
+POLL_HIST_15D_CHARGE_METERS = [str(HIST_15D_CHARGE_BASE_ID + i) for i in range(HIST_15D_DAYS)]
+POLL_HIST_15D_DISCHARGE_METERS = [str(HIST_15D_DISCHARGE_BASE_ID + i) for i in range(HIST_15D_DAYS)]
 
 # Sensors disabled by default on fresh MQTT Discovery (unused hardware / exact cross-module duplicates)
 DISABLED_BY_DEFAULT_IDS: Set[str] = {

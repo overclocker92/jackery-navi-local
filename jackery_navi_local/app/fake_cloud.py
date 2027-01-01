@@ -20,6 +20,8 @@ from .registers import (
     POLL_FULL_BMS_METERS,
     POLL_FULL_EMS_METERS,
     POLL_FULL_PCS_METERS,
+    POLL_HIST_15D_CHARGE_METERS,
+    POLL_HIST_15D_DISCHARGE_METERS,
     POLL_PCS_METERS,
 )
 
@@ -64,6 +66,14 @@ def build_cell_poll_payload(gw_sn: str) -> str:
         },
         separators=(",", ":"),
     )
+
+
+def build_history_poll_payloads(gw_sn: str) -> list[str]:
+    """Return two explicit 15-register data_get frames for hardware 15-day battery history."""
+    return [
+        build_single_get_payload(gw_sn, "bms1", POLL_HIST_15D_CHARGE_METERS),
+        build_single_get_payload(gw_sn, "bms1", POLL_HIST_15D_DISCHARGE_METERS),
+    ]
 
 
 def build_diagnostics_poll_payload(gw_sn: str) -> list[str]:
