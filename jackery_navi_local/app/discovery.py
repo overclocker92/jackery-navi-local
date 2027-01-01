@@ -5,7 +5,10 @@ from __future__ import annotations
 import json
 import logging
 import math
-from typing import Any, Callable, Dict, Set
+import time
+from typing import Any, Callable, Dict, Optional, Set
+
+from .battery_history import BMS_CHARGE_ENERGY_REG, BMS_DISCHARGE_ENERGY_REG, BatteryHistoryTracker
 
 from .registers import (
     BMS_ALARM_A_BITS,
@@ -104,6 +107,7 @@ class DiscoveryManager:
         publish_unknown: bool = False,
         enable_controller: bool = True,
         max_ac_limit_w: int = 800,
+        history_path: Optional[str] = None,
     ):
         self.publish = publish_fn
         self.prefix = discovery_prefix
@@ -136,11 +140,16 @@ class DiscoveryManager:
         self._pcs_alarm_raw: Dict[str, int] = {}
         self._bms_alarm_raw: Dict[str, int] = {}
 
+        # Rolling 15-day BMS charge/discharge history (persisted locally)
+        self.battery_history = BatteryHistoryTracker(storage_path=history_path)
+        self._last_history_publish_ts: float = 0.0
+
     def reset_cache(self) -> None:
         """Clear discovery cache on MQTT reconnect while preserving guards & snapshots."""
         self._published_sensors.clear()
         self._published_controls_for.clear()
         self._last_published_sensor_values.clear()
+        self._last_history_publish_ts = 0.0
 
     def clear_value_cache(self) -> None:
         """Clear publish deduplication cache (e.g. on HA Core reconnect) so live non-retained sensors re-publish."""
@@ -262,6 +271,21 @@ class DiscoveryManager:
                     "payload_press": "PRESS",
                     "icon": "mdi:refresh",
                     "entity_category": "diagnostic",
+                },
+            ),
+            (
+                "sensor",
+                "battery_15d_history",
+                {
+                    "name": "Akku 15-Tage-Statistik",
+                    "unique_id": f"jackery_local_{gw_sn}_battery_15d_history",
+                    "state_topic": f"{base}/diag/battery_15d_history",
+                    "json_attributes_topic": f"{base}/diag/battery_15d_history_attrs",
+                    "availability_topic": avail,
+                    "unit_of_measurement": "kWh",
+                    "device_class": "energy",
+                    "icon": "mdi:chart-bar",
+                    "suggested_display_precision": 2,
                 },
             ),
         ]
@@ -733,6 +757,23 @@ class DiscoveryManager:
         self.publish(f"{base}/hw_diagnostics", state_txt, True)
         self.publish(f"{base}/hw_diagnostics_attrs", json.dumps(attrs, separators=(",", ":")), True)
 
+    def _publish_battery_15d_history(self, gw_sn: str, force: bool = False) -> None:
+        if not gw_sn:
+            return
+        now_m = time.monotonic()
+        if not force and self._last_history_publish_ts > 0.0 and (now_m - self._last_history_publish_ts) < 30.0:
+            return
+        state_str, attrs = self.battery_history.build_payload()
+        base = f"jackery_local/{gw_sn}/diag"
+        self.publish(f"{base}/battery_15d_history", state_str, True)
+        self.publish(f"{base}/battery_15d_history_attrs", json.dumps(attrs, separators=(",", ":")), True)
+        self._last_history_publish_ts = now_m
+
+    def maybe_publish_battery_15d_history(self, gw_sn: str) -> None:
+        """Publish battery_15d_history if midnight rolled over or never published."""
+        if gw_sn and (self._last_history_publish_ts == 0.0 or self.battery_history.has_date_changed()):
+            self._publish_battery_15d_history(gw_sn, force=True)
+
     def _iter_meter_entries(self, info: Dict[str, Any], gw_sn: str) -> list[tuple[str, str, str]]:
         """Normalize both nested dev_list dicts and flat alarm_list 4-tuples into (dev_sn, s_id, raw)."""
         entries: list[tuple[str, str, str]] = []
@@ -773,6 +814,7 @@ class DiscoveryManager:
         numeric_updates: Dict[str, float] = {}
         cells_dirty = False
         diag_dirty = False
+        history_dirty = False
 
         if cmd == "alarm_report":
             al = info.get("alarm_list")
@@ -846,6 +888,10 @@ class DiscoveryManager:
                     elif s_id in _DIAG_SCALAR_MAP:
                         self._diag_state[_DIAG_SCALAR_MAP[s_id]] = num_val
                         diag_dirty = True
+
+                    if s_id in (BMS_CHARGE_ENERGY_REG, BMS_DISCHARGE_ENERGY_REG):
+                        if self.battery_history.update(s_id, num_val):
+                            history_dirty = True
                 else:
                     if s_id in _DIAG_SCALAR_MAP and str_val:
                         self._diag_state[_DIAG_SCALAR_MAP[s_id]] = str_val
@@ -883,5 +929,7 @@ class DiscoveryManager:
             self._publish_cell_overview(gw_sn)
         if diag_dirty:
             self._publish_hw_diagnostics(gw_sn)
+        if history_dirty:
+            self._publish_battery_15d_history(gw_sn, force=(self._last_history_publish_ts == 0.0))
 
         return numeric_updates

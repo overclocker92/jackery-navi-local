@@ -62,6 +62,7 @@ class JackeryLocalApp:
             publish_unknown=self.cfg.publish_unknown_registers,
             enable_controller=self.cfg.enable_controller,
             max_ac_limit_w=self.cfg.max_ac_limit_w,
+            history_path=os.path.join(self.cfg.data_dir, "battery_15d_history.json"),
         )
         self.controller = JackeryController(
             config=self.cfg,
@@ -238,6 +239,7 @@ class JackeryLocalApp:
             self.cfg.gateway_password = gw_pw
         self.controller.set_device_identity(gw_sn)
         self.discovery.publish_control_entities(gw_sn)
+        self.discovery.maybe_publish_battery_15d_history(gw_sn)
         self.controller.publish_control_states()
         self.cloud_bridge.update_device_credentials(gw_sn, gw_pw)
 
@@ -368,6 +370,8 @@ class JackeryLocalApp:
         while not self.stop_event.is_set():
             try:
                 self.controller.tick()
+                if self.controller.gw_sn:
+                    self.discovery.maybe_publish_battery_15d_history(self.controller.gw_sn)
             except Exception as e:
                 logger.exception("Controller tick error: %s", e)
             try:
